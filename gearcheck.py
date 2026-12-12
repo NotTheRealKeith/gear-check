@@ -32,6 +32,9 @@ except ImportError:
 GREEN, RED, YELLOW, GREY = "#4cd964", "#ff5c5c", "#ffcc33", "#9aa0a6"
 BG, BG2, FG = "#15171c", "#1f232b", "#e8e8e8"
 VERDICT_COLOURS = {"STRONGER": GREEN, "WEAKER": RED, "TRADE-OFF": YELLOW, "NO REAL CHANGE": GREY}
+MODIFIER_KEYS = {"ctrl", "shift", "alt", "alt gr", "windows", "left ctrl", "right ctrl", "left shift",
+                 "right shift", "left alt", "right alt", "left windows", "right windows"}
+TYPING_KEYS = {"space", "enter", "tab", "backspace", "delete", "up", "down", "left", "right"}
 
 
 def log(msg):
@@ -124,6 +127,8 @@ class GearCheckApp:
             self.cfg["gearcheck"] = {}
         self.c = self.cfg["gearcheck"]
         self.hotkey = self.c.get("hotkey", "f7")
+        self.hotkey_handle = None
+        self.capturing_hotkey = False
         self.events = queue.Queue()
         self.engine = None
         self.build_path = None
@@ -174,8 +179,17 @@ class GearCheckApp:
                       relief="flat", padx=8, pady=3).pack(side="left", padx=(0, 6))
         self.forget_btn = tk.Button(f, text="Forget gear I marked as equipped", command=self.forget_equips, bg=BG2,
                                     fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat", padx=8, pady=3)
-        tk.Label(f, text=f"In game: hover an item and press {self.hotkey.upper()}", font=("Segoe UI", 9),
-                 bg=BG, fg=GREY).pack(anchor="w", pady=(10, 0))
+        hrow = tk.Frame(f, bg=BG)
+        hrow.pack(anchor="w", pady=(10, 0))
+        self.hotkey_label = tk.Label(hrow, text="", font=("Segoe UI", 9), bg=BG, fg=GREY)
+        self.hotkey_label.pack(side="left")
+        self.hotkey_btn = tk.Button(hrow, text="Change hotkey...", command=self.change_hotkey, bg=BG2, fg=FG,
+                                    activebackground="#2b313b", activeforeground=FG, relief="flat", padx=8, pady=1)
+        self.hotkey_btn.pack(side="left", padx=(8, 0))
+        self.show_hotkey()
+
+    def show_hotkey(self):
+        self.hotkey_label.config(text=f"In game: hover an item and press {self.hotkey.upper()}", fg=GREY)
 
     def choose_pob_dir(self):
         d = filedialog.askdirectory(title="Pick your Path of Building 2 folder (installed, or the dev copy from GitHub)")
@@ -228,11 +242,74 @@ class GearCheckApp:
         if keyboard is None:
             self.set_status("The 'keyboard' package is missing. Run: pip install keyboard", RED)
             return
+        if self.capturing_hotkey:
+            return  # finish_hotkey_change will register a key when the change is done
         try:
-            keyboard.add_hotkey(self.hotkey, lambda: self.events.put("check"), suppress=False)
+            self.register_hotkey(self.hotkey)
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Couldn't register hotkey {self.hotkey}: {e}", RED)
+
+    def register_hotkey(self, combo):
+        self.unregister_hotkey()
+        self.hotkey_handle = keyboard.add_hotkey(combo, lambda: self.events.put("check"), suppress=False)
+
+    def unregister_hotkey(self):
+        if self.hotkey_handle is not None:
+            try:
+                keyboard.remove_hotkey(self.hotkey_handle)
+            except Exception:
+                log(traceback.format_exc())
+            self.hotkey_handle = None
+
+    def change_hotkey(self):
+        if keyboard is None:
+            self.set_status("The 'keyboard' package is missing. Run: pip install keyboard", RED)
+            return
+        if self.capturing_hotkey:
+            return
+        self.capturing_hotkey = True
+        self.unregister_hotkey()  # so pressing the old key now doesn't start a check
+        self.hotkey_btn.config(state="disabled")
+        self.hotkey_label.config(text="Press the new key or key combo... (Esc to cancel)", fg=YELLOW)
+
+        def wait_for_keys():
+            try:
+                combo = keyboard.read_hotkey(suppress=False)
+            except Exception:
+                log(traceback.format_exc())
+                combo = None
+            self.events.put(("hotkey", combo))
+
+        threading.Thread(target=wait_for_keys, daemon=True).start()
+
+    def finish_hotkey_change(self, combo):
+        self.capturing_hotkey = False
+        self.hotkey_btn.config(state="normal")
+        combo = (combo or "").lower()
+        problem = hotkey_problem(combo)
+        if problem is None and combo != self.hotkey:
+            try:
+                self.register_hotkey(combo)
+            except Exception:
+                log(traceback.format_exc())
+                problem = f"{combo.upper()} can't be used as a hotkey."
+            else:
+                self.hotkey = combo
+                self.save_cfg()
+                self.show_hotkey()
+                self.set_status(f"Hotkey changed to {combo.upper()}.", GREEN)
+                return
+        # Cancelled, unchanged or not allowed: go back to the old key.
+        try:
+            self.register_hotkey(self.hotkey)
+        except Exception as e:
+            log(traceback.format_exc())
+            self.set_status(f"Couldn't register hotkey {self.hotkey}: {e}", RED)
+            return
+        self.show_hotkey()
+        if problem and problem != "cancel":
+            self.set_status(f"{problem} Still using {self.hotkey.upper()}.", YELLOW)
 
     def save_cfg(self):
         self.c["hotkey"] = self.hotkey
@@ -365,7 +442,9 @@ class GearCheckApp:
         try:
             while True:
                 ev = self.events.get_nowait()
-                if ev == "check":
+                if isinstance(ev, tuple) and ev[0] == "hotkey":
+                    self.finish_hotkey_change(ev[1])
+                elif ev == "check":
                     if self.popup is not None:
                         self.close_popup()
                     self.check_from_game()
@@ -613,6 +692,27 @@ def make_no_activate(win):
         ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
     except Exception:
         pass
+
+
+def hotkey_problem(combo):
+    """Why a hotkey from keyboard.read_hotkey() can't be used, "cancel" for Esc, or None if it's fine."""
+    parts = [p.strip() for p in combo.split("+") if p.strip()]
+    if not parts:
+        return "No key was pressed."
+    if "esc" in parts:
+        return "cancel"
+    mods = [p for p in parts if p in MODIFIER_KEYS]
+    keys = [p for p in parts if p not in MODIFIER_KEYS]
+    if not keys:
+        return "Ctrl, Shift or Alt on its own can't be the hotkey. Hold it and press another key too."
+    if any("windows" in m for m in mods) or (any("alt" in m for m in mods) and ({"tab", "f4"} & set(keys))):
+        return f"{combo.upper()} is used by Windows, so it can't be the hotkey."
+    if any("ctrl" in m for m in mods) and "c" in keys:
+        return "Gear Check presses Ctrl+C itself, so that can't be the hotkey."
+    if not mods and len(keys) == 1 and (len(keys[0]) == 1 or keys[0] in TYPING_KEYS):
+        return (f"{keys[0].upper()} on its own would go off while you type in chat. "
+                "Use an F-key, or hold Ctrl, Shift or Alt with it.")
+    return None
 
 
 def fmt_num(v):
