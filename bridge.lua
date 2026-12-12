@@ -117,8 +117,8 @@ local function weaponSetCount()
 end
 
 -- Skill whose damage we measure for weapon set `set`: the one you picked for that set,
--- else a damage skill only that set uses (like Dagger Stab on your dagger set),
--- else the main skill if it's used on that set, else any damage skill usable on that set.
+-- else your main skill if this is the set it runs on, else a damage skill only that set uses
+-- (like Dagger Stab on your dagger set), else any damage skill usable on that set.
 GC.setSkills = {}
 local function skillGroupForSet(set)
 	local list = build.skillsTab.socketGroupList
@@ -128,6 +128,8 @@ local function skillGroupForSet(set)
 	end
 	local picked = GC.setSkills[set]
 	if picked and usable(picked) then return picked end
+	local main = build.mainSocketGroup
+	if build.calcsTab.mainEnv.weaponSet == set and usable(main) and isDamageSkill(list[main]) then return main end
 	local function onlyThisSet(g)
 		for s = 1, weaponSetCount() do
 			if s ~= set and g["set" .. s] ~= false then return false end
@@ -283,6 +285,8 @@ local function compareInSlot(item, slotName, slot, calcFunc, base)
 		dps = dpsOf(output), dpsBefore = dpsOf(base),
 		lifeDiff = (output.Life or 0) - (base.Life or 0),
 		esDiff = (output.EnergyShield or 0) - (base.EnergyShield or 0),
+		moveDiff = ((output.EffectiveMovementSpeedMod or 1) - (base.EffectiveMovementSpeedMod or 1)) * 100,
+		rarityDiff = ((output.EffectiveLootRarityMod or 1) - (base.EffectiveLootRarityMod or 1)) * 100,
 		problems = problems,
 		changes = changes,
 	}
@@ -314,8 +318,47 @@ function GC.compare(itemText)
 	local results = {}
 	if #gearSlots > 0 then
 		local calcFunc, base = build.calcsTab:GetMiscCalculator()
+		local mainSkill = skillName(build.skillsTab.socketGroupList[build.mainSocketGroup])
+		local gearResults = {}
 		for _, slotName in ipairs(gearSlots) do
-			table.insert(results, compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base))
+			local r = compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base)
+			r.skill = mainSkill
+			r.skillSet = build.calcsTab.mainEnv.weaponSet
+			table.insert(results, r)
+			if r.kind == "gear" then table.insert(gearResults, r) end
+		end
+		-- Armour, rings etc. are worn on every weapon set, so also measure the damage of the
+		-- other sets' own skills (e.g. Dagger Stab on a dagger swap set).
+		local mainSet = build.calcsTab.mainEnv.weaponSet
+		for set = 1, weaponSetCount() do
+			local group = skillGroupForSet(set)
+			if #gearResults > 0 and set ~= mainSet and group and group ~= build.mainSocketGroup then
+				onWeaponSet(set, function(skill)
+					local cf, b = build.calcsTab:GetMiscCalculator()
+					for _, r in ipairs(gearResults) do
+						local o = cf({ repSlotName = r.slotName, repItem = item }, true)
+						r.otherSets = r.otherSets or {}
+						table.insert(r.otherSets, { weaponSet = set, skill = skill,
+							dpsPct = pct(dpsOf(o), dpsOf(b)), dpsBefore = dpsOf(b), dps = dpsOf(o) })
+					end
+					return true
+				end)
+			end
+		end
+		-- If it does nothing for the main skill but changes another set's damage, judge on that.
+		for _, r in ipairs(gearResults) do
+			if r.verdict == "NO REAL CHANGE" and r.otherSets then
+				local most
+				for _, o in ipairs(r.otherSets) do
+					if not most or math.abs(o.dpsPct) > math.abs(most.dpsPct) then most = o end
+				end
+				if most and math.abs(most.dpsPct) >= 1 then
+					r.verdict, r.score = verdict(most.dpsPct, r.ehpPct, r.problems)
+					r.note = "Judged on " .. most.skill .. " (weapon set " .. ({ "I", "II", "III" })[most.weaponSet]
+						.. "), since it doesn't change "
+						.. (mainSkill or "your main skill") .. "."
+				end
+			end
 		end
 	end
 	local skippedSets = {}

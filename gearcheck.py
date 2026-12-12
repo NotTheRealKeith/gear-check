@@ -23,6 +23,7 @@ EQUIPS_PATH = os.path.join(HERE, "equipped.json")
 sys.path.insert(0, HERE)
 
 from pob_engine import PobEngine  # noqa: E402
+from inventory_view import InventoryView  # noqa: E402
 
 try:
     import keyboard  # pip install keyboard
@@ -155,8 +156,12 @@ class GearCheckApp:
 
     # --- control panel ---
     def _build_panel(self):
-        f = tk.Frame(self.root, bg=BG, padx=14, pady=12)
-        f.pack()
+        outer = tk.Frame(self.root, bg=BG)
+        outer.pack()
+        f = tk.Frame(outer, bg=BG, padx=14, pady=12)
+        f.pack(side="left", anchor="n")
+        self.inv = InventoryView(outer)
+        self.inv.pack(side="left", anchor="n", padx=(0, 14), pady=12)
         tk.Label(f, text="Gear Check", font=("Segoe UI", 16, "bold"), bg=BG, fg=FG).pack(anchor="w")
         self.status = tk.Label(f, text="Starting Path of Building...", font=("Segoe UI", 10), bg=BG, fg=GREY,
                                justify="left", wraplength=360)
@@ -431,6 +436,13 @@ class GearCheckApp:
         if self.equipped_note:
             txt += "\n" + self.equipped_note
         self.build_label.config(text=txt)
+        self.refresh_gear()
+
+    def refresh_gear(self):
+        try:
+            self.inv.set_gear(self.engine.gear())
+        except Exception:
+            log(traceback.format_exc())
 
     def build_changed_on_disk(self):
         try:
@@ -528,6 +540,16 @@ class GearCheckApp:
             log(traceback.format_exc())
             result = {"ok": False, "error": f"Something went wrong: {e}"}
         self.show_popup(result)
+        self.mark_inventory(result)
+
+    def mark_inventory(self, r):
+        """Light up the slots the checked item would go in, coloured by verdict."""
+        if not r.get("ok"):
+            return
+        marks = {o["slotName"]: VERDICT_COLOURS.get(o["verdict"].split(" (")[0], FG) for o in r["results"]}
+        best = r["results"][0]
+        summary = f"Last check: {r['item']}: {best['verdict']} in {slot_name(best)}"
+        self.inv.show_result(marks, best["slotName"], best.get("weaponSet"), summary)
 
     # --- popup ---
     def close_popup(self, *_):
@@ -568,16 +590,20 @@ class GearCheckApp:
             label(v, 22, colour, True)
             label(f"in {slot_name(best)}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
             if best.get("kind") not in ("flask", "charm"):
-                using = f", {best['skill']}" if best.get("skill") else ""
-                label(f"Damage:   {signed_pct(best['dpsPct'])}    ({fmt_num(best['dpsBefore'])} → {fmt_num(best['dps'])} "
-                      f"DPS{using})", 11, pct_colour(best["dpsPct"], 1))
-                label(f"Toughness: {signed_pct(best['ehpPct'])}    (effective hit pool)", 11,
-                      pct_colour(best["ehpPct"], 3))
+                label("Your damage:", 10, GREY)
+                for o in [best] + best.get("otherSets", []):
+                    label("   " + damage_line(o), 11, pct_colour(o["dpsPct"], 1))
+                tough = "no change" if abs(best["ehpPct"]) < 0.05 else signed_pct(best["ehpPct"])
+                label(f"Your toughness: {tough}   (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
             extras = []
             if abs(best["lifeDiff"]) >= 1:
                 extras.append(f"Life {best['lifeDiff']:+.0f}")
             if abs(best["esDiff"]) >= 1:
                 extras.append(f"Energy Shield {best['esDiff']:+.0f}")
+            if abs(best.get("moveDiff", 0)) >= 0.1:
+                extras.append(f"Movement speed {best['moveDiff']:+.0f}%")
+            if abs(best.get("rarityDiff", 0)) >= 1:
+                extras.append(f"Item rarity {best['rarityDiff']:+.0f}%")
             if extras:
                 label("   ".join(extras), 10, FG)
             for prob in best["problems"]:
@@ -711,6 +737,17 @@ def slot_name(result):
         return result["slot"]
     hand = "off hand" if result["slotName"].startswith("Weapon 2") else "main hand"
     return f"{hand} (weapon set {SET_NUMERALS.get(ws, ws)})"
+
+
+def damage_line(r):
+    """'Dagger Stab (set II): +9.0%  (301 → 328 DPS)', or 'no change' if it doesn't move."""
+    who = r.get("skill") or "Main skill"
+    ws = r.get("weaponSet") or r.get("skillSet")
+    if ws:
+        who += f" (set {SET_NUMERALS.get(ws, ws)})"
+    if abs(r["dpsPct"]) < 0.05:
+        return f"{who}: no change  ({fmt_num(r['dpsBefore'])} DPS)"
+    return f"{who}: {signed_pct(r['dpsPct'])}  ({fmt_num(r['dpsBefore'])} → {fmt_num(r['dps'])} DPS)"
 
 
 def hotkey_problem(combo):
