@@ -2,6 +2,7 @@
 config.ini
 equipped.json
 gearcheck.log
+CLAUDE.md
 
 # Python
 __pycache__/
@@ -12,3 +13,7 @@ dist/
 build/
 *.zip
 *.spec
+
+# Editor / Claude Code local settings
+.vscode/
+.claude/settings.local.json

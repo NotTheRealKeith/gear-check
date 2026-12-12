@@ -23,6 +23,7 @@ EQUIPS_PATH = os.path.join(HERE, "equipped.json")
 sys.path.insert(0, HERE)
 
 from pob_engine import PobEngine  # noqa: E402
+from inventory_view import InventoryView  # noqa: E402
 
 try:
     import keyboard  # pip install keyboard
@@ -31,7 +32,11 @@ except ImportError:
 
 GREEN, RED, YELLOW, GREY = "#4cd964", "#ff5c5c", "#ffcc33", "#9aa0a6"
 BG, BG2, FG = "#15171c", "#1f232b", "#e8e8e8"
-VERDICT_COLOURS = {"STRONGER": GREEN, "WEAKER": RED, "TRADE-OFF": YELLOW, "NO REAL CHANGE": GREY}
+VERDICT_COLOURS = {"STRONGER": GREEN, "WEAKER": RED, "TRADE-OFF": YELLOW, "NO REAL CHANGE": GREY,
+                   "DIFFERENT CHARM": YELLOW}
+MODIFIER_KEYS = {"ctrl", "shift", "alt", "alt gr", "windows", "left ctrl", "right ctrl", "left shift",
+                 "right shift", "left alt", "right alt", "left windows", "right windows"}
+TYPING_KEYS = {"space", "enter", "tab", "backspace", "delete", "up", "down", "left", "right"}
 
 
 def log(msg):
@@ -124,6 +129,8 @@ class GearCheckApp:
             self.cfg["gearcheck"] = {}
         self.c = self.cfg["gearcheck"]
         self.hotkey = self.c.get("hotkey", "f7")
+        self.hotkey_handle = None
+        self.capturing_hotkey = False
         self.events = queue.Queue()
         self.engine = None
         self.build_path = None
@@ -149,23 +156,21 @@ class GearCheckApp:
 
     # --- control panel ---
     def _build_panel(self):
-        f = tk.Frame(self.root, bg=BG, padx=14, pady=12)
-        f.pack()
+        outer = tk.Frame(self.root, bg=BG)
+        outer.pack()
+        f = tk.Frame(outer, bg=BG, padx=14, pady=12)
+        f.pack(side="left", anchor="n")
+        self.inv = InventoryView(outer, on_equip=self.equipped_it)
+        self.inv.pack(side="left", anchor="n", padx=(0, 14), pady=12)
         tk.Label(f, text="Gear Check", font=("Segoe UI", 16, "bold"), bg=BG, fg=FG).pack(anchor="w")
         self.status = tk.Label(f, text="Starting Path of Building...", font=("Segoe UI", 10), bg=BG, fg=GREY,
                                justify="left", wraplength=360)
         self.status.pack(anchor="w", pady=(4, 8))
         self.build_label = tk.Label(f, text="", font=("Segoe UI", 10), bg=BG, fg=FG, justify="left", wraplength=360)
         self.build_label.pack(anchor="w")
-        srow = tk.Frame(f, bg=BG)
-        srow.pack(anchor="w", pady=(8, 0))
-        tk.Label(srow, text="Compare damage for:", font=("Segoe UI", 9), bg=BG, fg=GREY).pack(side="left")
-        self.skill_var = tk.StringVar(value="")
-        self.skill_menu = tk.OptionMenu(srow, self.skill_var, "")
-        self.skill_menu.config(bg=BG2, fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat",
-                               highlightthickness=0)
-        self.skill_menu["menu"].config(bg=BG2, fg=FG)
-        self.skill_menu.pack(side="left", padx=(6, 0))
+        # One "damage measured with" picker per weapon set, filled by refresh_skills().
+        self.skill_rows = tk.Frame(f, bg=BG)
+        self.skill_rows.pack(anchor="w", pady=(8, 0))
         row = tk.Frame(f, bg=BG)
         row.pack(anchor="w", pady=(10, 0))
         for text, cmd in (("Choose build...", self.choose_build), ("Reload build", self.reload_build),
@@ -174,8 +179,17 @@ class GearCheckApp:
                       relief="flat", padx=8, pady=3).pack(side="left", padx=(0, 6))
         self.forget_btn = tk.Button(f, text="Forget gear I marked as equipped", command=self.forget_equips, bg=BG2,
                                     fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat", padx=8, pady=3)
-        tk.Label(f, text=f"In game: hover an item and press {self.hotkey.upper()}", font=("Segoe UI", 9),
-                 bg=BG, fg=GREY).pack(anchor="w", pady=(10, 0))
+        hrow = tk.Frame(f, bg=BG)
+        hrow.pack(anchor="w", pady=(10, 0))
+        self.hotkey_label = tk.Label(hrow, text="", font=("Segoe UI", 9), bg=BG, fg=GREY)
+        self.hotkey_label.pack(side="left")
+        self.hotkey_btn = tk.Button(hrow, text="Change hotkey...", command=self.change_hotkey, bg=BG2, fg=FG,
+                                    activebackground="#2b313b", activeforeground=FG, relief="flat", padx=8, pady=1)
+        self.hotkey_btn.pack(side="left", padx=(8, 0))
+        self.show_hotkey()
+
+    def show_hotkey(self):
+        self.hotkey_label.config(text=f"In game: hover an item and press {self.hotkey.upper()}", fg=GREY)
 
     def choose_pob_dir(self):
         d = filedialog.askdirectory(title="Pick your Path of Building 2 folder (installed, or the dev copy from GitHub)")
@@ -228,11 +242,74 @@ class GearCheckApp:
         if keyboard is None:
             self.set_status("The 'keyboard' package is missing. Run: pip install keyboard", RED)
             return
+        if self.capturing_hotkey:
+            return  # finish_hotkey_change will register a key when the change is done
         try:
-            keyboard.add_hotkey(self.hotkey, lambda: self.events.put("check"), suppress=False)
+            self.register_hotkey(self.hotkey)
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Couldn't register hotkey {self.hotkey}: {e}", RED)
+
+    def register_hotkey(self, combo):
+        self.unregister_hotkey()
+        self.hotkey_handle = keyboard.add_hotkey(combo, lambda: self.events.put("check"), suppress=False)
+
+    def unregister_hotkey(self):
+        if self.hotkey_handle is not None:
+            try:
+                keyboard.remove_hotkey(self.hotkey_handle)
+            except Exception:
+                log(traceback.format_exc())
+            self.hotkey_handle = None
+
+    def change_hotkey(self):
+        if keyboard is None:
+            self.set_status("The 'keyboard' package is missing. Run: pip install keyboard", RED)
+            return
+        if self.capturing_hotkey:
+            return
+        self.capturing_hotkey = True
+        self.unregister_hotkey()  # so pressing the old key now doesn't start a check
+        self.hotkey_btn.config(state="disabled")
+        self.hotkey_label.config(text="Press the new key or key combo... (Esc to cancel)", fg=YELLOW)
+
+        def wait_for_keys():
+            try:
+                combo = keyboard.read_hotkey(suppress=False)
+            except Exception:
+                log(traceback.format_exc())
+                combo = None
+            self.events.put(("hotkey", combo))
+
+        threading.Thread(target=wait_for_keys, daemon=True).start()
+
+    def finish_hotkey_change(self, combo):
+        self.capturing_hotkey = False
+        self.hotkey_btn.config(state="normal")
+        combo = (combo or "").lower()
+        problem = hotkey_problem(combo)
+        if problem is None and combo != self.hotkey:
+            try:
+                self.register_hotkey(combo)
+            except Exception:
+                log(traceback.format_exc())
+                problem = f"{combo.upper()} can't be used as a hotkey."
+            else:
+                self.hotkey = combo
+                self.save_cfg()
+                self.show_hotkey()
+                self.set_status(f"Hotkey changed to {combo.upper()}.", GREEN)
+                return
+        # Cancelled, unchanged or not allowed: go back to the old key.
+        try:
+            self.register_hotkey(self.hotkey)
+        except Exception as e:
+            log(traceback.format_exc())
+            self.set_status(f"Couldn't register hotkey {self.hotkey}: {e}", RED)
+            return
+        self.show_hotkey()
+        if problem and problem != "cancel":
+            self.set_status(f"{problem} Still using {self.hotkey.upper()}.", YELLOW)
 
     def save_cfg(self):
         self.c["hotkey"] = self.hotkey
@@ -276,43 +353,77 @@ class GearCheckApp:
         self.show_build_info(self.build_info)
         self.set_status("Ready. Hover an item in game and press " + self.hotkey.upper(), GREEN)
 
+    def skill_key(self, weapon_set, main):
+        """Config key for the skill picked for a weapon set of this build (main set keeps the old key)."""
+        name = os.path.basename(self.build_path or "")
+        return f"skill_{name}" if main else f"skill{weapon_set}_{name}"
+
     def refresh_skills(self):
-        """Fill the skill picker, and re-apply the skill you picked last time for this build."""
+        """Rebuild the per-weapon-set skill pickers, re-applying what you picked last time for this build."""
         try:
-            skills = self.engine.list_skills()
+            info = self.engine.skills_by_set()
         except Exception:
             log(traceback.format_exc())
             return
-        wanted = self.c.get("skill_" + os.path.basename(self.build_path or ""), "")
-        menu = self.skill_menu["menu"]
-        menu.delete(0, "end")
-        current = None
-        for sk in skills:
-            menu.add_command(label=sk["name"], command=lambda sk=sk: self.pick_skill(sk))
-            if sk["current"]:
-                current = sk
-        pick = next((sk for sk in skills if sk["name"] == wanted), None)
-        if pick and not pick["current"]:
-            self.pick_skill(pick, save=False)
-        elif current:
-            self.skill_var.set(current["name"])
-
-    def pick_skill(self, sk, save=True):
+        # Re-apply saved picks first (main set first, since it can change which set is main).
+        for s in sorted(info["sets"], key=lambda s: not s["main"]):
+            wanted = self.c.get(self.skill_key(s["set"], s["main"]), "")
+            pick = next((o for o in s["options"] if o["name"] == wanted), None)
+            if pick and pick["index"] != s["current"]:
+                self.pick_skill(s["set"], s["main"], pick, save=False, refresh=False)
         try:
-            res = self.engine.set_main_skill(sk["index"])
+            info = self.engine.skills_by_set()
+        except Exception:
+            log(traceback.format_exc())
+            return
+        for w in self.skill_rows.winfo_children():
+            w.destroy()
+        for s in info["sets"]:
+            row = tk.Frame(self.skill_rows, bg=BG)
+            row.pack(anchor="w", pady=(0, 2))
+            numeral = SET_NUMERALS.get(s["set"], s["set"])
+            tk.Label(row, text=f"Weapon set {numeral} damage:", font=("Segoe UI", 9), bg=BG, fg=GREY, width=20,
+                     anchor="w").pack(side="left")
+            current = next((o["name"] for o in s["options"] if o["index"] == s["current"]), None)
+            var = tk.StringVar(value=current or "(no damage skill)")
+            menu = tk.OptionMenu(row, var, var.get())
+            menu.config(bg=BG2, fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat",
+                        highlightthickness=0)
+            menu["menu"].config(bg=BG2, fg=FG)
+            menu["menu"].delete(0, "end")
+            for o in s["options"]:
+                menu["menu"].add_command(label=o["name"],
+                                         command=lambda s=s, o=o: self.pick_skill(s["set"], s["main"], o))
+            if not s["options"]:
+                menu.config(state="disabled")
+            menu.pack(side="left", padx=(6, 0))
+            if s["main"]:
+                tk.Label(row, text="main", font=("Segoe UI", 8), bg=BG, fg="#5f6672").pack(side="left", padx=(6, 0))
+
+    def pick_skill(self, weapon_set, main, option, save=True, refresh=True):
+        """Choose whose damage is measured on a weapon set. On the main set this is PoB2's main skill."""
+        try:
+            if main:
+                self.engine.set_set_skill(weapon_set, 0)
+                res = self.engine.set_main_skill(option["index"])
+                if res.get("ok"):
+                    self.build_info.update({k: res[k] for k in ("skill", "dps", "life", "es", "ehp") if k in res})
+            else:
+                res = self.engine.set_set_skill(weapon_set, option["index"])
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Couldn't switch skill: {e}", RED)
             return
         if not res.get("ok"):
             return
-        self.skill_var.set(sk["name"])
-        self.build_info.update({k: res[k] for k in ("skill", "dps", "life", "es", "ehp") if k in res})
         if save:
-            self.c["skill_" + os.path.basename(self.build_path)] = sk["name"]
+            self.c[self.skill_key(weapon_set, main)] = option["name"]
             self.save_cfg()
-        self.show_build_info(self.build_info)
-        self.set_status(f"Comparing damage for {res['skill']} (weapon set {res.get('weaponSet', '?')}).", GREEN)
+        if refresh:
+            self.refresh_skills()
+            self.show_build_info(self.build_info)
+            self.set_status(f"Weapon set {SET_NUMERALS.get(weapon_set, weapon_set)}: comparing damage for "
+                            f"{option['name']}.", GREEN)
 
     def apply_saved_equips(self):
         saved = self.equips.get(self.build_path, {})
@@ -353,6 +464,13 @@ class GearCheckApp:
         if self.equipped_note:
             txt += "\n" + self.equipped_note
         self.build_label.config(text=txt)
+        self.refresh_gear()
+
+    def refresh_gear(self):
+        try:
+            self.inv.set_gear(self.engine.gear())
+        except Exception:
+            log(traceback.format_exc())
 
     def build_changed_on_disk(self):
         try:
@@ -365,7 +483,9 @@ class GearCheckApp:
         try:
             while True:
                 ev = self.events.get_nowait()
-                if ev == "check":
+                if isinstance(ev, tuple) and ev[0] == "hotkey":
+                    self.finish_hotkey_change(ev[1])
+                elif ev == "check":
                     if self.popup is not None:
                         self.close_popup()
                     self.check_from_game()
@@ -448,6 +568,16 @@ class GearCheckApp:
             log(traceback.format_exc())
             result = {"ok": False, "error": f"Something went wrong: {e}"}
         self.show_popup(result)
+        self.mark_inventory(result)
+
+    def mark_inventory(self, r):
+        """Light up the slots the checked item would go in, coloured by verdict."""
+        if not r.get("ok"):
+            return
+        marks = {o["slotName"]: VERDICT_COLOURS.get(o["verdict"].split(" (")[0], FG) for o in r["results"]}
+        best = r["results"][0]
+        summary = f"Last check: {r['item']}: {best['verdict']} in {slot_name(best)}"
+        self.inv.show_result(marks, best["slotName"], best.get("weaponSet"), summary)
 
     # --- popup ---
     def close_popup(self, *_):
@@ -486,15 +616,22 @@ class GearCheckApp:
             colour = VERDICT_COLOURS.get(v.split(" (")[0], FG)
             label(r["item"], 10, GREY)
             label(v, 22, colour, True)
-            label(f"in {best['slot']}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
-            label(f"Damage:   {signed_pct(best['dpsPct'])}    ({fmt_num(best['dpsBefore'])} → {fmt_num(best['dps'])} DPS)",
-                  11, pct_colour(best["dpsPct"], 1))
-            label(f"Toughness: {signed_pct(best['ehpPct'])}    (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
+            label(f"in {slot_name(best)}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
+            if best.get("kind") not in ("flask", "charm"):
+                label("Your damage:", 10, GREY)
+                for o in [best] + best.get("otherSets", []):
+                    label("   " + damage_line(o), 11, pct_colour(o["dpsPct"], 1))
+                tough = "no change" if abs(best["ehpPct"]) < 0.05 else signed_pct(best["ehpPct"])
+                label(f"Your toughness: {tough}   (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
             extras = []
             if abs(best["lifeDiff"]) >= 1:
                 extras.append(f"Life {best['lifeDiff']:+.0f}")
             if abs(best["esDiff"]) >= 1:
                 extras.append(f"Energy Shield {best['esDiff']:+.0f}")
+            if abs(best.get("moveDiff", 0)) >= 0.1:
+                extras.append(f"Movement speed {best['moveDiff']:+.0f}%")
+            if abs(best.get("rarityDiff", 0)) >= 1:
+                extras.append(f"Item rarity {best['rarityDiff']:+.0f}%")
             if extras:
                 label("   ".join(extras), 10, FG)
             for prob in best["problems"]:
@@ -506,17 +643,20 @@ class GearCheckApp:
             if details:
                 tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
                 for c in details:
-                    label(("▲ " if c["good"] else "▼ ") + c["text"], 9, GREEN if c["good"] else RED)
+                    if c.get("neutral"):
+                        label("• " + c["text"], 9, GREY)
+                    else:
+                        label(("▲ " if c.get("good") else "▼ ") + c["text"], 9, GREEN if c.get("good") else RED)
             if len(r["results"]) > 1:
                 tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
                 for o in r["results"][1:3]:
-                    label(f"In {o['slot']} instead (replacing {o['replacing']}): {o['verdict']}, "
-                          f"damage {signed_pct(o['dpsPct'])}", 9, GREY)
+                    dmg = "" if o.get("kind") in ("flask", "charm") else f", damage {signed_pct(o['dpsPct'])}"
+                    label(f"In {slot_name(o)} instead (replacing {o['replacing']}): {o['verdict']}{dmg}", 9, GREY)
 
             row = tk.Frame(f, bg=BG)
             row.pack(anchor="w", pady=(8, 0))
             self.last_slot = best["slotName"]
-            tk.Button(row, text=f"I equipped it ({best['slot']})", command=self.equipped_it, bg=BG2, fg=FG,
+            tk.Button(row, text=f"I equipped it ({slot_name(best)})", command=self.equipped_it, bg=BG2, fg=FG,
                       relief="flat", padx=8, pady=2).pack(side="left", padx=(0, 6))
             tk.Button(row, text="Close", command=self.close_popup, bg=BG2, fg=FG, relief="flat",
                       padx=8, pady=2).pack(side="left")
@@ -552,8 +692,9 @@ class GearCheckApp:
             return
         p.after(120, lambda: self._watch_mouse(p))
 
-    def equipped_it(self):
-        slot = self.last_slot
+    def equipped_it(self, slot=None):
+        """You put the last checked item on: in `slot`, or the popup's best slot."""
+        slot = slot or self.last_slot
         self.close_popup()
         if not slot:
             return
@@ -568,8 +709,12 @@ class GearCheckApp:
                 self.equipped_note = ("Also wearing (marked in Gear Check): " +
                                       ", ".join(f"{s}" for s in saved)) if saved else None
                 self.forget_btn.pack(anchor="w", pady=(6, 0))
+                self.last_slot = None
+                self.inv.clear_marks()
                 self.show_build_info(self.build_info)
                 self.set_status(f"Got it: {res['item']} is now in your {res['slot']}.", GREEN)
+            else:
+                self.set_status("Check the item again first, then say where you equipped it.", YELLOW)
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Couldn't update the build: {e}", RED)
@@ -613,6 +758,50 @@ def make_no_activate(win):
         ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
     except Exception:
         pass
+
+
+SET_NUMERALS = {1: "I", 2: "II", 3: "III"}
+
+
+def slot_name(result):
+    """Plain-language slot name, e.g. 'main hand (weapon set II)' or 'Ring 1'."""
+    ws = result.get("weaponSet")
+    if not ws:
+        return result["slot"]
+    hand = "off hand" if result["slotName"].startswith("Weapon 2") else "main hand"
+    return f"{hand} (weapon set {SET_NUMERALS.get(ws, ws)})"
+
+
+def damage_line(r):
+    """'Dagger Stab (set II): +9.0%  (301 → 328 DPS)', or 'no change' if it doesn't move."""
+    who = r.get("skill") or "Main skill"
+    ws = r.get("weaponSet") or r.get("skillSet")
+    if ws:
+        who += f" (set {SET_NUMERALS.get(ws, ws)})"
+    if abs(r["dpsPct"]) < 0.05:
+        return f"{who}: no change  ({fmt_num(r['dpsBefore'])} DPS)"
+    return f"{who}: {signed_pct(r['dpsPct'])}  ({fmt_num(r['dpsBefore'])} → {fmt_num(r['dps'])} DPS)"
+
+
+def hotkey_problem(combo):
+    """Why a hotkey from keyboard.read_hotkey() can't be used, "cancel" for Esc, or None if it's fine."""
+    parts = [p.strip() for p in combo.split("+") if p.strip()]
+    if not parts:
+        return "No key was pressed."
+    if "esc" in parts:
+        return "cancel"
+    mods = [p for p in parts if p in MODIFIER_KEYS]
+    keys = [p for p in parts if p not in MODIFIER_KEYS]
+    if not keys:
+        return "Ctrl, Shift or Alt on its own can't be the hotkey. Hold it and press another key too."
+    if any("windows" in m for m in mods) or (any("alt" in m for m in mods) and ({"tab", "f4"} & set(keys))):
+        return f"{combo.upper()} is used by Windows, so it can't be the hotkey."
+    if any("ctrl" in m for m in mods) and "c" in keys:
+        return "Gear Check presses Ctrl+C itself, so that can't be the hotkey."
+    if not mods and len(keys) == 1 and (len(keys[0]) == 1 or keys[0] in TYPING_KEYS):
+        return (f"{keys[0].upper()} on its own would go off while you type in chat. "
+                "Use an F-key, or hold Ctrl, Shift or Alt with it.")
+    return None
 
 
 def fmt_num(v):
