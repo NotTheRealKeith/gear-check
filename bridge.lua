@@ -34,6 +34,7 @@ function GC.loadBuild(path)
 	local xml = f:read("*a")
 	f:close()
 	loadBuildFromXML(xml, path:match("([^/\\]+)%.xml$") or "build")
+	GC.setSkills = {}  -- skill picks are per build; Gear Check re-applies the saved ones
 	runCallback("OnFrame")
 	local out = build.calcsTab.mainOutput
 	local skill = build.calcsTab.mainEnv.player.mainSkill
@@ -110,6 +111,19 @@ local function isDamageSkill(group)
 		return false
 	end
 	return (types[SkillType.Attack] or types[SkillType.Damage] or types[SkillType.Trapped]) and true or false
+end
+
+local function throwsTraps(group)
+	local d = group and group.displaySkillList and group.displaySkillList[1]
+	local types = d and d.activeEffect and d.activeEffect.grantedEffect and d.activeEffect.grantedEffect.skillTypes
+	-- A trap skill's displayed part is what the trap triggers, so look for either half.
+	return types and (types[SkillType.ThrowsTrap] or types[SkillType.TriggeredByTrap] or types[SkillType.Trapped])
+		and true or false
+end
+
+local function isTrapWeapon(item)
+	local t = item and item.base and item.base.type
+	return t ~= nil and t:find("Trap") ~= nil
 end
 
 local function weaponSetCount()
@@ -364,11 +378,20 @@ function GC.compare(itemText)
 	local skippedSets = {}
 	for set = 1, weaponSetCount() do
 		if setSlots[set] then
+			local trapSkill = throwsTraps(build.skillsTab.socketGroupList[skillGroupForSet(set) or 0])
 			local done = onWeaponSet(set, function(skill)
 				local calcFunc, base = build.calcsTab:GetMiscCalculator()
 				for _, slotName in ipairs(setSlots[set]) do
 					local r = compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base)
 					r.skill = skill
+					-- Trap skills need a trap weapon in the game. PoB2 doesn't enforce that yet,
+					-- so it would happily throw traps with a dagger.
+					if trapSkill and slotName:match("^Weapon 1") and not isTrapWeapon(item) then
+						table.insert(r.problems, 1, "Your trap skills need a trap weapon. " .. skill
+							.. " can't be used if this replaces it.")
+						r.verdict, r.score = "WEAKER", -100
+						r.dpsPct, r.dps = -100, 0
+					end
 					table.insert(results, r)
 				end
 				return true
@@ -459,6 +482,23 @@ function GC.gear()
 	end
 	return json({ ok = true, slots = slots, weaponSets = sets, activeSet = build.calcsTab.mainEnv.weaponSet,
 		charmLimit = charmLimit(), level = build.characterLevel })
+end
+
+-- Damage skills you can pick for each weapon set, and which one is used now.
+function GC.skillsBySet()
+	local list = build.skillsTab.socketGroupList
+	local mainSet = build.calcsTab.mainEnv.weaponSet
+	local sets = {}
+	for set = 1, weaponSetCount() do
+		local options = {}
+		for i, g in ipairs(list) do
+			if g.enabled ~= false and skillName(g) and g["set" .. set] ~= false and isDamageSkill(g) then
+				table.insert(options, { index = i, name = skillName(g) })
+			end
+		end
+		sets[set] = { set = set, main = (set == mainSet), current = skillGroupForSet(set) or 0, options = options }
+	end
+	return json({ mainSet = mainSet, sets = sets })
 end
 
 -- Pick which skill's damage is measured for a weapon set (0 = let Gear Check choose).

@@ -85,8 +85,10 @@ def item_lines(item):
 
 
 class InventoryView(tk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, on_equip=None):
+        """on_equip(slotName) is called when you say you put the last checked item in that slot."""
         super().__init__(parent, bg=BG)
+        self.on_equip = on_equip
         self.caption = tk.Label(self, text="", font=("Segoe UI", 9), bg=BG, fg=LABEL, anchor="w")
         self.caption.pack(fill="x")
         self.width = int((880 - OX) * SCALE)
@@ -95,6 +97,8 @@ class InventoryView(tk.Frame):
         self.details = tk.Text(self, height=9, width=1, bg=BG, fg=FG, relief="flat", wrap="word",
                                font=("Segoe UI", 9), highlightthickness=0, cursor="arrow")
         self.details.pack(fill="x", pady=(6, 0))
+        self.equip_btn = tk.Button(self, text="", command=self._equip_here, bg="#1f232b", fg=FG,
+                                   activebackground="#2b313b", activeforeground=FG, relief="flat", padx=8, pady=2)
         for rarity, colour in RARITY.items():
             self.details.tag_configure(rarity, foreground=colour, font=("Segoe UI", 10, "bold"))
         self.details.tag_configure("grey", foreground=LABEL)
@@ -261,6 +265,13 @@ class InventoryView(tk.Frame):
             self.draw()
             self._show_slot(value)
 
+    def _slot_label(self, slot_name):
+        for s, ws in enumerate(self._sets(), 1):
+            for hand, word in (("main", "main hand"), ("off", "off hand")):
+                if ws[hand]["slotName"] == slot_name:
+                    return f"{word}, set {SET_NUMERALS.get(s, s)}"
+        return SHORT_LABELS.get(slot_name, slot_name)
+
     def _find_item(self, slot_name):
         if not self.gear:
             return None
@@ -272,13 +283,30 @@ class InventoryView(tk.Frame):
                     return ws[hand].get("item")
         return None
 
+    def clear_marks(self):
+        """Forget the last check's highlights (e.g. once you've equipped the item)."""
+        self.marks = {}
+        self.last_check = None
+        self.draw()
+        if self.selected:
+            self._show_slot(self.selected)
+
+    def _equip_here(self):
+        if self.on_equip and self.selected:
+            self.on_equip(self.selected)
+
     def _show_slot(self, slot_name):
+        if self.on_equip and self.last_check and slot_name in self.marks:
+            self.equip_btn.config(text=f"I equipped the checked item in this slot ({self._slot_label(slot_name)})")
+            self.equip_btn.pack(anchor="w", pady=(4, 0))
+        else:
+            self.equip_btn.pack_forget()
         parts = []
         if self.last_check and slot_name in self.marks:
             parts.append((self.last_check + "\n", "warn"))
         item = self._find_item(slot_name)
         if not item:
-            parts.append((f"{SHORT_LABELS.get(slot_name, slot_name)}: empty", "grey"))
+            parts.append((f"{self._slot_label(slot_name)}: empty", "grey"))
         else:
             title, base = split_name(item)
             parts.append((title + "\n", item.get("rarity") if item.get("rarity") in RARITY else "grey"))

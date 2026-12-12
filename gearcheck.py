@@ -160,7 +160,7 @@ class GearCheckApp:
         outer.pack()
         f = tk.Frame(outer, bg=BG, padx=14, pady=12)
         f.pack(side="left", anchor="n")
-        self.inv = InventoryView(outer)
+        self.inv = InventoryView(outer, on_equip=self.equipped_it)
         self.inv.pack(side="left", anchor="n", padx=(0, 14), pady=12)
         tk.Label(f, text="Gear Check", font=("Segoe UI", 16, "bold"), bg=BG, fg=FG).pack(anchor="w")
         self.status = tk.Label(f, text="Starting Path of Building...", font=("Segoe UI", 10), bg=BG, fg=GREY,
@@ -168,15 +168,9 @@ class GearCheckApp:
         self.status.pack(anchor="w", pady=(4, 8))
         self.build_label = tk.Label(f, text="", font=("Segoe UI", 10), bg=BG, fg=FG, justify="left", wraplength=360)
         self.build_label.pack(anchor="w")
-        srow = tk.Frame(f, bg=BG)
-        srow.pack(anchor="w", pady=(8, 0))
-        tk.Label(srow, text="Compare damage for:", font=("Segoe UI", 9), bg=BG, fg=GREY).pack(side="left")
-        self.skill_var = tk.StringVar(value="")
-        self.skill_menu = tk.OptionMenu(srow, self.skill_var, "")
-        self.skill_menu.config(bg=BG2, fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat",
-                               highlightthickness=0)
-        self.skill_menu["menu"].config(bg=BG2, fg=FG)
-        self.skill_menu.pack(side="left", padx=(6, 0))
+        # One "damage measured with" picker per weapon set, filled by refresh_skills().
+        self.skill_rows = tk.Frame(f, bg=BG)
+        self.skill_rows.pack(anchor="w", pady=(8, 0))
         row = tk.Frame(f, bg=BG)
         row.pack(anchor="w", pady=(10, 0))
         for text, cmd in (("Choose build...", self.choose_build), ("Reload build", self.reload_build),
@@ -359,43 +353,77 @@ class GearCheckApp:
         self.show_build_info(self.build_info)
         self.set_status("Ready. Hover an item in game and press " + self.hotkey.upper(), GREEN)
 
+    def skill_key(self, weapon_set, main):
+        """Config key for the skill picked for a weapon set of this build (main set keeps the old key)."""
+        name = os.path.basename(self.build_path or "")
+        return f"skill_{name}" if main else f"skill{weapon_set}_{name}"
+
     def refresh_skills(self):
-        """Fill the skill picker, and re-apply the skill you picked last time for this build."""
+        """Rebuild the per-weapon-set skill pickers, re-applying what you picked last time for this build."""
         try:
-            skills = self.engine.list_skills()
+            info = self.engine.skills_by_set()
         except Exception:
             log(traceback.format_exc())
             return
-        wanted = self.c.get("skill_" + os.path.basename(self.build_path or ""), "")
-        menu = self.skill_menu["menu"]
-        menu.delete(0, "end")
-        current = None
-        for sk in skills:
-            menu.add_command(label=sk["name"], command=lambda sk=sk: self.pick_skill(sk))
-            if sk["current"]:
-                current = sk
-        pick = next((sk for sk in skills if sk["name"] == wanted), None)
-        if pick and not pick["current"]:
-            self.pick_skill(pick, save=False)
-        elif current:
-            self.skill_var.set(current["name"])
-
-    def pick_skill(self, sk, save=True):
+        # Re-apply saved picks first (main set first, since it can change which set is main).
+        for s in sorted(info["sets"], key=lambda s: not s["main"]):
+            wanted = self.c.get(self.skill_key(s["set"], s["main"]), "")
+            pick = next((o for o in s["options"] if o["name"] == wanted), None)
+            if pick and pick["index"] != s["current"]:
+                self.pick_skill(s["set"], s["main"], pick, save=False, refresh=False)
         try:
-            res = self.engine.set_main_skill(sk["index"])
+            info = self.engine.skills_by_set()
+        except Exception:
+            log(traceback.format_exc())
+            return
+        for w in self.skill_rows.winfo_children():
+            w.destroy()
+        for s in info["sets"]:
+            row = tk.Frame(self.skill_rows, bg=BG)
+            row.pack(anchor="w", pady=(0, 2))
+            numeral = SET_NUMERALS.get(s["set"], s["set"])
+            tk.Label(row, text=f"Weapon set {numeral} damage:", font=("Segoe UI", 9), bg=BG, fg=GREY, width=20,
+                     anchor="w").pack(side="left")
+            current = next((o["name"] for o in s["options"] if o["index"] == s["current"]), None)
+            var = tk.StringVar(value=current or "(no damage skill)")
+            menu = tk.OptionMenu(row, var, var.get())
+            menu.config(bg=BG2, fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat",
+                        highlightthickness=0)
+            menu["menu"].config(bg=BG2, fg=FG)
+            menu["menu"].delete(0, "end")
+            for o in s["options"]:
+                menu["menu"].add_command(label=o["name"],
+                                         command=lambda s=s, o=o: self.pick_skill(s["set"], s["main"], o))
+            if not s["options"]:
+                menu.config(state="disabled")
+            menu.pack(side="left", padx=(6, 0))
+            if s["main"]:
+                tk.Label(row, text="main", font=("Segoe UI", 8), bg=BG, fg="#5f6672").pack(side="left", padx=(6, 0))
+
+    def pick_skill(self, weapon_set, main, option, save=True, refresh=True):
+        """Choose whose damage is measured on a weapon set. On the main set this is PoB2's main skill."""
+        try:
+            if main:
+                self.engine.set_set_skill(weapon_set, 0)
+                res = self.engine.set_main_skill(option["index"])
+                if res.get("ok"):
+                    self.build_info.update({k: res[k] for k in ("skill", "dps", "life", "es", "ehp") if k in res})
+            else:
+                res = self.engine.set_set_skill(weapon_set, option["index"])
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Couldn't switch skill: {e}", RED)
             return
         if not res.get("ok"):
             return
-        self.skill_var.set(sk["name"])
-        self.build_info.update({k: res[k] for k in ("skill", "dps", "life", "es", "ehp") if k in res})
         if save:
-            self.c["skill_" + os.path.basename(self.build_path)] = sk["name"]
+            self.c[self.skill_key(weapon_set, main)] = option["name"]
             self.save_cfg()
-        self.show_build_info(self.build_info)
-        self.set_status(f"Comparing damage for {res['skill']} (weapon set {res.get('weaponSet', '?')}).", GREEN)
+        if refresh:
+            self.refresh_skills()
+            self.show_build_info(self.build_info)
+            self.set_status(f"Weapon set {SET_NUMERALS.get(weapon_set, weapon_set)}: comparing damage for "
+                            f"{option['name']}.", GREEN)
 
     def apply_saved_equips(self):
         saved = self.equips.get(self.build_path, {})
@@ -664,8 +692,9 @@ class GearCheckApp:
             return
         p.after(120, lambda: self._watch_mouse(p))
 
-    def equipped_it(self):
-        slot = self.last_slot
+    def equipped_it(self, slot=None):
+        """You put the last checked item on: in `slot`, or the popup's best slot."""
+        slot = slot or self.last_slot
         self.close_popup()
         if not slot:
             return
@@ -680,8 +709,12 @@ class GearCheckApp:
                 self.equipped_note = ("Also wearing (marked in Gear Check): " +
                                       ", ".join(f"{s}" for s in saved)) if saved else None
                 self.forget_btn.pack(anchor="w", pady=(6, 0))
+                self.last_slot = None
+                self.inv.clear_marks()
                 self.show_build_info(self.build_info)
                 self.set_status(f"Got it: {res['item']} is now in your {res['slot']}.", GREEN)
+            else:
+                self.set_status("Check the item again first, then say where you equipped it.", YELLOW)
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Couldn't update the build: {e}", RED)
