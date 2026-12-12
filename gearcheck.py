@@ -1,0 +1,654 @@
+"""Gear Check for Path of Exile 2.
+
+Hover an item in game, press the hotkey (default F7), and a small
+popup tells you if equipping it makes your build STRONGER or WEAKER, using
+Path of Building 2's own maths on your saved build.
+"""
+import configparser
+import glob
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(HERE, "config.ini")
+LOG_PATH = os.path.join(HERE, "gearcheck.log")
+EQUIPS_PATH = os.path.join(HERE, "equipped.json")
+sys.path.insert(0, HERE)
+
+from pob_engine import PobEngine  # noqa: E402
+
+try:
+    import keyboard  # pip install keyboard
+except ImportError:
+    keyboard = None
+
+GREEN, RED, YELLOW, GREY = "#4cd964", "#ff5c5c", "#ffcc33", "#9aa0a6"
+BG, BG2, FG = "#15171c", "#1f232b", "#e8e8e8"
+VERDICT_COLOURS = {"STRONGER": GREEN, "WEAKER": RED, "TRADE-OFF": YELLOW, "NO REAL CHANGE": GREY}
+
+
+def log(msg):
+    with open(LOG_PATH, "a", encoding="utf-8") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+
+
+# ---------- finding PoB2 and your build ----------
+
+def documents_dirs():
+    home = os.path.expanduser("~")
+    dirs = []
+    if sys.platform == "win32":
+        try:
+            import ctypes.wintypes
+            buf = ctypes.create_unicode_buffer(260)
+            ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf)  # CSIDL_PERSONAL
+            dirs.append(buf.value)
+        except Exception:
+            pass
+    dirs += [os.path.join(home, "Documents"), os.path.join(home, "OneDrive", "Documents")]
+    seen, out = set(), []
+    for d in dirs:
+        if d and d not in seen and os.path.isdir(d):
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def is_pob2_dir(d):
+    if not d:
+        return False
+    installed = (os.path.isfile(os.path.join(d, "lua51.dll")) and os.path.isfile(os.path.join(d, "Launch.lua"))
+                 and os.path.isdir(os.path.join(d, "Modules")))
+    dev_copy = (os.path.isfile(os.path.join(d, "runtime", "lua51.dll"))
+                and os.path.isfile(os.path.join(d, "src", "Launch.lua")))
+    return installed or dev_copy
+
+
+def find_pob2_dir():
+    env = os.environ
+    roots = [env.get("APPDATA"), env.get("LOCALAPPDATA"), os.path.join(env.get("LOCALAPPDATA", ""), "Programs"),
+             env.get("PROGRAMFILES"), env.get("PROGRAMFILES(X86)")]
+    candidates = []
+    for r in roots:
+        if r and os.path.isdir(r):
+            candidates += glob.glob(os.path.join(r, "Path of Building*"))
+    # Prefer the PoE2 install over the PoE1 one.
+    candidates.sort(key=lambda p: ("poe2" not in p.lower().replace(" ", ""), p))
+    for c in candidates:
+        if is_pob2_dir(c) and glob.glob(os.path.join(c, "*PoE2*.exe")):
+            return c
+    for c in candidates:
+        if is_pob2_dir(c) and "poe2" in c.lower().replace(" ", ""):
+            return c
+    return None
+
+
+def find_builds_dir():
+    for docs in documents_dirs():
+        user = os.path.join(docs, "Path of Building (PoE2)")
+        settings = os.path.join(user, "Settings.xml")
+        if os.path.isfile(settings):
+            try:
+                import xml.etree.ElementTree as ET
+                for node in ET.parse(settings).getroot().iter("Misc"):
+                    p = node.attrib.get("buildPath")
+                    if p and os.path.isdir(p):
+                        return p
+            except Exception:
+                pass
+        b = os.path.join(user, "Builds")
+        if os.path.isdir(b):
+            return b
+    return None
+
+
+def newest_build(builds_dir):
+    files = glob.glob(os.path.join(builds_dir, "**", "*.xml"), recursive=True)
+    return max(files, key=os.path.getmtime) if files else None
+
+
+# ---------- the app ----------
+
+class GearCheckApp:
+    def __init__(self):
+        self.cfg = configparser.ConfigParser()
+        self.cfg.read(CONFIG_PATH)
+        if "gearcheck" not in self.cfg:
+            self.cfg["gearcheck"] = {}
+        self.c = self.cfg["gearcheck"]
+        self.hotkey = self.c.get("hotkey", "f7")
+        self.events = queue.Queue()
+        self.engine = None
+        self.build_path = None
+        self.build_mtime = None
+        self.popup = None
+        self.last_slot = None
+        self.equipped_note = None
+        self.build_info = {}
+        try:
+            with open(EQUIPS_PATH, encoding="utf-8") as f:
+                self.equips = json.load(f)
+        except Exception:
+            self.equips = {}
+
+        self.root = tk.Tk()
+        self.root.title("Gear Check")
+        self.root.configure(bg=BG)
+        self.root.resizable(False, False)
+        self.root.attributes("-topmost", False)
+        self._build_panel()
+        self.root.after(100, self.startup)
+        self.root.after(50, self.pump)
+
+    # --- control panel ---
+    def _build_panel(self):
+        f = tk.Frame(self.root, bg=BG, padx=14, pady=12)
+        f.pack()
+        tk.Label(f, text="Gear Check", font=("Segoe UI", 16, "bold"), bg=BG, fg=FG).pack(anchor="w")
+        self.status = tk.Label(f, text="Starting Path of Building...", font=("Segoe UI", 10), bg=BG, fg=GREY,
+                               justify="left", wraplength=360)
+        self.status.pack(anchor="w", pady=(4, 8))
+        self.build_label = tk.Label(f, text="", font=("Segoe UI", 10), bg=BG, fg=FG, justify="left", wraplength=360)
+        self.build_label.pack(anchor="w")
+        srow = tk.Frame(f, bg=BG)
+        srow.pack(anchor="w", pady=(8, 0))
+        tk.Label(srow, text="Compare damage for:", font=("Segoe UI", 9), bg=BG, fg=GREY).pack(side="left")
+        self.skill_var = tk.StringVar(value="")
+        self.skill_menu = tk.OptionMenu(srow, self.skill_var, "")
+        self.skill_menu.config(bg=BG2, fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat",
+                               highlightthickness=0)
+        self.skill_menu["menu"].config(bg=BG2, fg=FG)
+        self.skill_menu.pack(side="left", padx=(6, 0))
+        row = tk.Frame(f, bg=BG)
+        row.pack(anchor="w", pady=(10, 0))
+        for text, cmd in (("Choose build...", self.choose_build), ("Reload build", self.reload_build),
+                          ("Check clipboard item", self.check_clipboard), ("PoB2 folder...", self.choose_pob_dir)):
+            tk.Button(row, text=text, command=cmd, bg=BG2, fg=FG, activebackground="#2b313b", activeforeground=FG,
+                      relief="flat", padx=8, pady=3).pack(side="left", padx=(0, 6))
+        self.forget_btn = tk.Button(f, text="Forget gear I marked as equipped", command=self.forget_equips, bg=BG2,
+                                    fg=FG, activebackground="#2b313b", activeforeground=FG, relief="flat", padx=8, pady=3)
+        tk.Label(f, text=f"In game: hover an item and press {self.hotkey.upper()}", font=("Segoe UI", 9),
+                 bg=BG, fg=GREY).pack(anchor="w", pady=(10, 0))
+
+    def choose_pob_dir(self):
+        d = filedialog.askdirectory(title="Pick your Path of Building 2 folder (installed, or the dev copy from GitHub)")
+        if not d:
+            return
+        if not is_pob2_dir(d):
+            messagebox.showerror("Gear Check", "That doesn't look like a Path of Building 2 folder.")
+            return
+        self.c["pob_dir"] = d
+        self.c["build_file"] = ""
+        self.save_cfg()
+        messagebox.showinfo("Gear Check", "Saved. Close Gear Check and start it again to use this PoB2.")
+
+    def set_status(self, text, colour=GREY):
+        self.status.config(text=text, fg=colour)
+
+    # --- startup ---
+    def startup(self):
+        pob_dir = self.c.get("pob_dir") or find_pob2_dir()
+        if not pob_dir or not is_pob2_dir(pob_dir):
+            messagebox.showinfo("Gear Check", "Couldn't find Path of Building 2. Please pick its install folder "
+                                "(the one with 'Path of Building-PoE2.exe' in it).")
+            pob_dir = filedialog.askdirectory(title="Pick your Path of Building 2 folder")
+            if not pob_dir or not is_pob2_dir(pob_dir):
+                self.set_status("Path of Building 2 not found. Install it, then restart Gear Check.", RED)
+                return
+        self.c["pob_dir"] = pob_dir
+        self.save_cfg()
+        try:
+            self.engine = PobEngine(pob_dir)
+            self.root.update()
+            self.engine.start()
+        except Exception as e:
+            log(traceback.format_exc())
+            self.set_status(f"Path of Building failed to start:\n{e}", RED)
+            return
+
+        path = self.c.get("build_file")
+        if not path or not os.path.isfile(path):
+            bdir = find_builds_dir()
+            path = newest_build(bdir) if bdir else None
+        if not path:
+            self.set_status("Pick your build file (save it in Path of Building 2 first).", YELLOW)
+            self.choose_build()
+        else:
+            self.load_build(path)
+        self.start_hotkey()
+
+    def start_hotkey(self):
+        if keyboard is None:
+            self.set_status("The 'keyboard' package is missing. Run: pip install keyboard", RED)
+            return
+        try:
+            keyboard.add_hotkey(self.hotkey, lambda: self.events.put("check"), suppress=False)
+        except Exception as e:
+            log(traceback.format_exc())
+            self.set_status(f"Couldn't register hotkey {self.hotkey}: {e}", RED)
+
+    def save_cfg(self):
+        self.c["hotkey"] = self.hotkey
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            self.cfg.write(f)
+
+    # --- build handling ---
+    def choose_build(self):
+        start = os.path.dirname(self.build_path) if self.build_path else (find_builds_dir() or os.path.expanduser("~"))
+        path = filedialog.askopenfilename(title="Pick your Path of Building 2 build",
+                                          initialdir=start, filetypes=[("PoB build", "*.xml")])
+        if path:
+            self.load_build(path)
+
+    def reload_build(self):
+        if self.build_path:
+            self.load_build(self.build_path)
+
+    def load_build(self, path):
+        if not self.engine:
+            return
+        self.set_status("Loading build...")
+        self.root.update()
+        try:
+            info = self.engine.load_build(path)
+        except Exception as e:
+            log(traceback.format_exc())
+            self.set_status(f"Couldn't load that build: {e}", RED)
+            return
+        if not info.get("ok"):
+            self.set_status(info.get("error", "Couldn't load that build"), RED)
+            return
+        self.build_path = path
+        self.build_mtime = os.path.getmtime(path)
+        self.c["build_file"] = path
+        self.save_cfg()
+        self.equipped_note = None
+        self.build_info = info
+        self.apply_saved_equips()
+        self.refresh_skills()
+        self.show_build_info(self.build_info)
+        self.set_status("Ready. Hover an item in game and press " + self.hotkey.upper(), GREEN)
+
+    def refresh_skills(self):
+        """Fill the skill picker, and re-apply the skill you picked last time for this build."""
+        try:
+            skills = self.engine.list_skills()
+        except Exception:
+            log(traceback.format_exc())
+            return
+        wanted = self.c.get("skill_" + os.path.basename(self.build_path or ""), "")
+        menu = self.skill_menu["menu"]
+        menu.delete(0, "end")
+        current = None
+        for sk in skills:
+            menu.add_command(label=sk["name"], command=lambda sk=sk: self.pick_skill(sk))
+            if sk["current"]:
+                current = sk
+        pick = next((sk for sk in skills if sk["name"] == wanted), None)
+        if pick and not pick["current"]:
+            self.pick_skill(pick, save=False)
+        elif current:
+            self.skill_var.set(current["name"])
+
+    def pick_skill(self, sk, save=True):
+        try:
+            res = self.engine.set_main_skill(sk["index"])
+        except Exception as e:
+            log(traceback.format_exc())
+            self.set_status(f"Couldn't switch skill: {e}", RED)
+            return
+        if not res.get("ok"):
+            return
+        self.skill_var.set(sk["name"])
+        self.build_info.update({k: res[k] for k in ("skill", "dps", "life", "es", "ehp") if k in res})
+        if save:
+            self.c["skill_" + os.path.basename(self.build_path)] = sk["name"]
+            self.save_cfg()
+        self.show_build_info(self.build_info)
+        self.set_status(f"Comparing damage for {res['skill']} (weapon set {res.get('weaponSet', '?')}).", GREEN)
+
+    def apply_saved_equips(self):
+        saved = self.equips.get(self.build_path, {})
+        names = []
+        for slot, text in list(saved.items()):
+            try:
+                res = self.engine.equip_text(slot, text)
+                if res.get("ok"):
+                    names.append(f"{res['item']} ({res['slot']})")
+            except Exception:
+                log(traceback.format_exc())
+        if names:
+            s = self.engine.summary()
+            self.build_info.update(s)
+            self.equipped_note = "Also wearing (marked in Gear Check): " + ", ".join(names)
+            self.forget_btn.pack(anchor="w", pady=(6, 0))
+        else:
+            self.forget_btn.pack_forget()
+
+    def save_equips(self):
+        try:
+            with open(EQUIPS_PATH, "w", encoding="utf-8") as f:
+                json.dump(self.equips, f, indent=1)
+        except Exception:
+            log(traceback.format_exc())
+
+    def forget_equips(self):
+        if self.build_path in self.equips:
+            del self.equips[self.build_path]
+            self.save_equips()
+        self.reload_build()
+
+    def show_build_info(self, info):
+        txt = (f"Build: {os.path.basename(self.build_path)}\n"
+               f"Main skill: {info.get('skill', '?')}\n"
+               f"DPS {fmt_num(info.get('dps'))}   Life {fmt_num(info.get('life'))}   "
+               f"ES {fmt_num(info.get('es'))}   EHP {fmt_num(info.get('ehp'))}")
+        if self.equipped_note:
+            txt += "\n" + self.equipped_note
+        self.build_label.config(text=txt)
+
+    def build_changed_on_disk(self):
+        try:
+            return self.build_path and os.path.getmtime(self.build_path) != self.build_mtime
+        except OSError:
+            return False
+
+    # --- checking items ---
+    def pump(self):
+        try:
+            while True:
+                ev = self.events.get_nowait()
+                if ev == "check":
+                    if self.popup is not None:
+                        self.close_popup()
+                    self.check_from_game()
+        except queue.Empty:
+            pass
+        self.root.after(30, self.pump)
+
+    def read_clipboard(self):
+        try:
+            return self.root.clipboard_get()
+        except tk.TclError:
+            return ""
+
+    def hotkey_keys(self):
+        return [k.strip() for k in self.hotkey.replace("+", " ").split() if k.strip()]
+
+    def send_copy(self, advanced=False):
+        """Press Ctrl(+Alt)+C slowly, like a person would, so the game reliably notices it."""
+        keys = ["ctrl", "alt", "c"] if advanced else ["ctrl", "c"]
+        for k in keys:
+            keyboard.press(k)
+            time.sleep(0.04)
+        for k in reversed(keys):
+            keyboard.release(k)
+            time.sleep(0.02)
+
+    def wait_for_clipboard(self, seconds):
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            self.root.update()
+            text = self.read_clipboard()
+            if text.strip():
+                return text
+            time.sleep(0.03)
+        return ""
+
+    def check_from_game(self):
+        if not self.engine or not self.build_path:
+            return
+        # Wait until you've let go of every key in the hotkey, so the game sees a clean Ctrl+C.
+        t0 = time.time()
+        while time.time() - t0 < 1.5:
+            try:
+                if not any(keyboard.is_pressed(k) for k in self.hotkey_keys()):
+                    break
+            except Exception:
+                break
+            time.sleep(0.02)
+        time.sleep(0.05)
+        text = ""
+        for attempt in range(3):
+            self.root.clipboard_clear()
+            self.root.update()
+            self.send_copy(advanced=(attempt == 2))
+            text = self.wait_for_clipboard(0.6)
+            if text.strip():
+                break
+        if not text.strip():
+            self.show_popup({"ok": False, "error": "Nothing was copied. Keep the mouse on the item until the popup "
+                                                    "appears. If it keeps happening: hover the item, press Ctrl+C "
+                                                    "yourself, then click 'Check clipboard item'."})
+            log("copy failed after 3 attempts")
+            return
+        self.check_text(text)
+
+    def check_clipboard(self):
+        text = self.read_clipboard()
+        if not text.strip():
+            messagebox.showinfo("Gear Check", "Your clipboard is empty. Copy an item first (Ctrl+C on it in game, "
+                                "or the Copy button on the trade site).")
+            return
+        self.check_text(text)
+
+    def check_text(self, text):
+        if self.build_changed_on_disk():
+            self.load_build(self.build_path)
+        try:
+            result = self.engine.compare(text)
+        except Exception as e:
+            log(traceback.format_exc())
+            result = {"ok": False, "error": f"Something went wrong: {e}"}
+        self.show_popup(result)
+
+    # --- popup ---
+    def close_popup(self, *_):
+        if self.popup is not None:
+            try:
+                self.popup.destroy()
+            except tk.TclError:
+                pass
+            self.popup = None
+
+    def show_popup(self, r):
+        self.close_popup()
+        game_window = foreground_window()
+        p = tk.Toplevel(self.root)
+        self.popup = p
+        p.overrideredirect(True)
+        p.attributes("-topmost", True)
+        try:
+            p.attributes("-alpha", 0.95)
+        except tk.TclError:
+            pass
+        p.configure(bg=BG, highlightthickness=1, highlightbackground="#3a404b")
+        f = tk.Frame(p, bg=BG, padx=14, pady=10)
+        f.pack()
+
+        def label(text, size=10, colour=FG, bold=False, pady=0):
+            tk.Label(f, text=text, font=("Segoe UI", size, "bold" if bold else "normal"), bg=BG, fg=colour,
+                     justify="left", wraplength=380).pack(anchor="w", pady=pady)
+
+        if not r.get("ok"):
+            label(r.get("item") or "Gear Check", 11, FG, True)
+            label(r.get("error", "Couldn't check that item."), 10, YELLOW, pady=(4, 0))
+        else:
+            best = r["results"][0]
+            v = best["verdict"]
+            colour = VERDICT_COLOURS.get(v.split(" (")[0], FG)
+            label(r["item"], 10, GREY)
+            label(v, 22, colour, True)
+            label(f"in {best['slot']}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
+            label(f"Damage:   {signed_pct(best['dpsPct'])}    ({fmt_num(best['dpsBefore'])} → {fmt_num(best['dps'])} DPS)",
+                  11, pct_colour(best["dpsPct"], 1))
+            label(f"Toughness: {signed_pct(best['ehpPct'])}    (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
+            extras = []
+            if abs(best["lifeDiff"]) >= 1:
+                extras.append(f"Life {best['lifeDiff']:+.0f}")
+            if abs(best["esDiff"]) >= 1:
+                extras.append(f"Energy Shield {best['esDiff']:+.0f}")
+            if extras:
+                label("   ".join(extras), 10, FG)
+            for prob in best["problems"]:
+                label("⚠ " + prob, 10, YELLOW)
+            if best.get("note"):
+                label("ⓘ " + best["note"], 9, GREY)
+
+            details = [c for c in best["changes"]][:8]
+            if details:
+                tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
+                for c in details:
+                    label(("▲ " if c["good"] else "▼ ") + c["text"], 9, GREEN if c["good"] else RED)
+            if len(r["results"]) > 1:
+                tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
+                for o in r["results"][1:3]:
+                    label(f"In {o['slot']} instead (replacing {o['replacing']}): {o['verdict']}, "
+                          f"damage {signed_pct(o['dpsPct'])}", 9, GREY)
+
+            row = tk.Frame(f, bg=BG)
+            row.pack(anchor="w", pady=(8, 0))
+            self.last_slot = best["slotName"]
+            tk.Button(row, text=f"I equipped it ({best['slot']})", command=self.equipped_it, bg=BG2, fg=FG,
+                      relief="flat", padx=8, pady=2).pack(side="left", padx=(0, 6))
+            tk.Button(row, text="Close", command=self.close_popup, bg=BG2, fg=FG, relief="flat",
+                      padx=8, pady=2).pack(side="left")
+
+        tk.Label(f, text="Closes when you move the mouse away", font=("Segoe UI", 8), bg=BG,
+                 fg="#5f6672").pack(anchor="w", pady=(6, 0))
+        p.update_idletasks()
+        x, y = p.winfo_pointerx() + 24, p.winfo_pointery() - 40
+        sw, sh = p.winfo_screenwidth(), p.winfo_screenheight()
+        x = min(max(0, x), sw - p.winfo_width() - 8)
+        y = min(max(0, y), sh - p.winfo_height() - 8)
+        p.geometry(f"+{x}+{y}")
+        make_no_activate(p)
+        restore_foreground(game_window)
+        p.after(50, lambda: restore_foreground(game_window))
+        self.popup_opened = time.time()
+        p.after(20000, lambda: self.close_popup() if self.popup is p else None)
+        p.after(300, lambda: self._watch_mouse(p))
+
+    def _watch_mouse(self, p):
+        """Close the popup once the mouse moves well away from it (it never takes focus from the game)."""
+        if self.popup is not p:
+            return
+        try:
+            mx, my = p.winfo_pointerx(), p.winfo_pointery()
+            x, y, w, h = p.winfo_rootx(), p.winfo_rooty(), p.winfo_width(), p.winfo_height()
+        except tk.TclError:
+            return
+        dx = max(x - mx, 0, mx - (x + w))
+        dy = max(y - my, 0, my - (y + h))
+        if (dx * dx + dy * dy) ** 0.5 > 260 and time.time() - self.popup_opened > 0.8:
+            self.close_popup()
+            return
+        p.after(120, lambda: self._watch_mouse(p))
+
+    def equipped_it(self):
+        slot = self.last_slot
+        self.close_popup()
+        if not slot:
+            return
+        try:
+            res = self.engine.equip_last(slot)
+            if res.get("ok"):
+                if res.get("text"):
+                    self.equips.setdefault(self.build_path, {})[slot] = res["text"]
+                    self.save_equips()
+                saved = self.equips.get(self.build_path, {})
+                self.build_info.update(self.engine.summary())
+                self.equipped_note = ("Also wearing (marked in Gear Check): " +
+                                      ", ".join(f"{s}" for s in saved)) if saved else None
+                self.forget_btn.pack(anchor="w", pady=(6, 0))
+                self.show_build_info(self.build_info)
+                self.set_status(f"Got it: {res['item']} is now in your {res['slot']}.", GREEN)
+        except Exception as e:
+            log(traceback.format_exc())
+            self.set_status(f"Couldn't update the build: {e}", RED)
+
+    def run(self):
+        self.root.mainloop()
+
+
+def foreground_window():
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetForegroundWindow()
+    except Exception:
+        return None
+
+
+def restore_foreground(hwnd):
+    """Give keyboard focus back to the game after the popup appears."""
+    if not hwnd or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        if ctypes.windll.user32.GetForegroundWindow() != hwnd:
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def make_no_activate(win):
+    """Stop the popup from stealing keyboard focus from the game (Windows)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW = -20, 0x08000000, 0x00000080
+        style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+    except Exception:
+        pass
+
+
+def fmt_num(v):
+    if v is None:
+        return "-"
+    v = float(v)
+    if abs(v) >= 1000:
+        return f"{v:,.0f}"
+    return f"{v:,.1f}" if v % 1 else f"{v:,.0f}"
+
+
+def signed_pct(v):
+    return f"{v:+.1f}%"
+
+
+def pct_colour(v, threshold):
+    if v >= threshold:
+        return GREEN
+    if v <= -threshold:
+        return RED
+    return FG
+
+
+def main():
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    try:
+        GearCheckApp().run()
+    except Exception:
+        log(traceback.format_exc())
+        raise
+
+
+if __name__ == "__main__":
+    main()

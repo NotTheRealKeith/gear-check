@@ -1,0 +1,14 @@
+# Your own settings and saved gear
+config.ini
+equipped.json
+gearcheck.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Builds and packaged zips
+dist/
+build/
+*.zip
+*.spec

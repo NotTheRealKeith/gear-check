@@ -1,0 +1,119 @@
+"""Runs Path of Building 2's calculation engine inside Python.
+
+It loads the LuaJIT library that ships with your PoB2 install (lua51.dll on
+Windows), starts PoB2 with no window, and calls the functions in bridge.lua.
+All calls must come from the same thread.
+"""
+import ctypes
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LUA_MULTRET = -1
+
+
+class LuaError(RuntimeError):
+    pass
+
+
+class PobEngine:
+    def __init__(self, pob_dir, lua_lib=None):
+        self.pob_dir = os.path.abspath(pob_dir)
+        # Installed PoB2 keeps everything in one folder. A dev copy from GitHub
+        # keeps the program in src/ and lua51.dll etc. in runtime/.
+        if os.path.isfile(os.path.join(self.pob_dir, "src", "Launch.lua")):
+            self.src_dir = os.path.join(self.pob_dir, "src")
+            self.rt_dir = os.path.join(self.pob_dir, "runtime")
+        else:
+            self.src_dir = self.rt_dir = self.pob_dir
+        if lua_lib is None:
+            lua_lib = os.path.join(self.rt_dir, "lua51.dll")
+        if sys.platform == "win32":
+            os.add_dll_directory(self.rt_dir)
+        self.lib = ctypes.CDLL(lua_lib)
+        self._bind()
+        self.L = self.lib.luaL_newstate()
+        if not self.L:
+            raise LuaError("Couldn't start Lua")
+        self.lib.luaL_openlibs(self.L)
+
+    def _bind(self):
+        lib = self.lib
+        lib.luaL_newstate.restype = ctypes.c_void_p
+        lib.luaL_openlibs.argtypes = [ctypes.c_void_p]
+        lib.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+        lib.luaL_loadbuffer.restype = ctypes.c_int
+        lib.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        lib.lua_pcall.restype = ctypes.c_int
+        lib.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
+        lib.lua_tolstring.restype = ctypes.c_void_p
+        lib.lua_settop.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.lua_gettop.argtypes = [ctypes.c_void_p]
+        lib.lua_gettop.restype = ctypes.c_int
+        lib.lua_pushlstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+
+    def _tostring(self, idx):
+        n = ctypes.c_size_t()
+        p = self.lib.lua_tolstring(self.L, idx, ctypes.byref(n))
+        if not p:
+            return None
+        return ctypes.string_at(p, n.value).decode("utf-8", "replace")
+
+    def call(self, code, *args):
+        """Run a Lua chunk with string arguments (as ...) and return its first result as a string."""
+        b = code.encode("utf-8")
+        top = self.lib.lua_gettop(self.L)
+        if self.lib.luaL_loadbuffer(self.L, b, len(b), b"=gearcheck") != 0:
+            err = self._tostring(-1)
+            self.lib.lua_settop(self.L, top)
+            raise LuaError(err)
+        for a in args:
+            ab = a.encode("utf-8")
+            self.lib.lua_pushlstring(self.L, ab, len(ab))
+        if self.lib.lua_pcall(self.L, len(args), 1, 0) != 0:
+            err = self._tostring(-1)
+            self.lib.lua_settop(self.L, top)
+            raise LuaError(err)
+        res = self._tostring(-1)
+        self.lib.lua_settop(self.L, top)
+        return res
+
+    def start(self, extra_lua_files=()):
+        """Start PoB2 headless. Takes a few seconds."""
+        os.chdir(self.src_dir)
+        gc_dir = HERE.replace("\\", "/")
+        src = self.src_dir.replace("\\", "/")
+        rt = self.rt_dir.replace("\\", "/")
+        ext = "dll" if sys.platform == "win32" else "so"
+        self.call(
+            "GC_DIR = ...\n"
+            "package.path = '{src}/?.lua;{rt}/lua/?.lua;{rt}/lua/?/init.lua;' .. package.path\n"
+            "package.cpath = '{rt}/?.{ext};' .. package.cpath\n".format(src=src, rt=rt, ext=ext),
+            gc_dir,
+        )
+        for f in extra_lua_files:
+            self.call("dofile(...)", f.replace("\\", "/"))
+        self.call("dofile(...)", gc_dir + "/bridge.lua")
+        self.call("return GC.init()")
+
+    def load_build(self, path):
+        return json.loads(self.call("return GC.loadBuild(...)", path.replace("\\", "/")))
+
+    def compare(self, item_text):
+        return json.loads(self.call("return GC.compare(...)", item_text))
+
+    def equip_last(self, slot_name):
+        return json.loads(self.call("return GC.equipLast(...)", slot_name))
+
+    def equip_text(self, slot_name, item_text):
+        return json.loads(self.call("return GC.equipText(...)", slot_name, item_text))
+
+    def list_skills(self):
+        return json.loads(self.call("return GC.listSkills()"))
+
+    def set_main_skill(self, index):
+        return json.loads(self.call("return GC.setMainSkill(...)", str(index)))
+
+    def summary(self):
+        return json.loads(self.call("return GC.summary()"))
