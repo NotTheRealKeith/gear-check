@@ -117,3 +117,9 @@ class PobEngine:
 
     def summary(self):
         return json.loads(self.call("return GC.summary()"))
+
+    def gear(self):
+        return json.loads(self.call("return GC.gear()"))
+
+    def set_set_skill(self, weapon_set, index):
+        return json.loads(self.call("return GC.setSetSkill(...)", str(weapon_set), str(index)))

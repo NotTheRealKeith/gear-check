@@ -95,6 +95,199 @@ local function verdict(dpsPct, ehpPct, problems)
 	return v, score
 end
 
+local function skillName(group)
+	local d = group and group.displaySkillList and group.displaySkillList[1]
+	return d and d.activeEffect and d.activeEffect.grantedEffect and d.activeEffect.grantedEffect.name
+end
+
+-- Does this skill group deal damage itself (not a buff, herald, curse or mark)?
+local function isDamageSkill(group)
+	local d = group and group.displaySkillList and group.displaySkillList[1]
+	local types = d and d.activeEffect and d.activeEffect.grantedEffect and d.activeEffect.grantedEffect.skillTypes
+	if not types then return false end
+	if types[SkillType.Buff] or types[SkillType.Herald] or types[SkillType.Aura] or types[SkillType.HasReservation]
+		or types[SkillType.Mark] or types[SkillType.AppliesCurse] then
+		return false
+	end
+	return (types[SkillType.Attack] or types[SkillType.Damage] or types[SkillType.Trapped]) and true or false
+end
+
+local function weaponSetCount()
+	return build.itemsTab:GetWeaponSetCount()
+end
+
+-- Skill whose damage we measure for weapon set `set`: the one you picked for that set,
+-- else a damage skill only that set uses (like Dagger Stab on your dagger set),
+-- else the main skill if it's used on that set, else any damage skill usable on that set.
+GC.setSkills = {}
+local function skillGroupForSet(set)
+	local list = build.skillsTab.socketGroupList
+	local function usable(i)
+		local g = list[i]
+		return g and g.enabled ~= false and skillName(g) and g["set" .. set] ~= false
+	end
+	local picked = GC.setSkills[set]
+	if picked and usable(picked) then return picked end
+	local function onlyThisSet(g)
+		for s = 1, weaponSetCount() do
+			if s ~= set and g["set" .. s] ~= false then return false end
+		end
+		return true
+	end
+	local fallback
+	for i, g in ipairs(list) do
+		if usable(i) and isDamageSkill(g) then
+			if onlyThisSet(g) then return i end
+			fallback = fallback or i
+		end
+	end
+	if usable(build.mainSocketGroup) and isDamageSkill(list[build.mainSocketGroup]) then return build.mainSocketGroup end
+	return fallback
+end
+
+-- Run fn() with PoB2 switched to weapon set `set`, using that set's skill as the main skill,
+-- then switch back. Returns nil (and doesn't call fn) if no skill uses that set.
+local function onWeaponSet(set, fn)
+	local itemsTab = build.itemsTab
+	local group = skillGroupForSet(set)
+	if not group then return nil end
+	if build.calcsTab.mainEnv.weaponSet == set and group == build.mainSocketGroup then
+		return fn(skillName(build.skillsTab.socketGroupList[group]))
+	end
+	local oldSet, oldMain = itemsTab.activeItemSet.weaponSet, build.mainSocketGroup
+	itemsTab.activeItemSet.weaponSet = set
+	build.mainSocketGroup = group
+	build.buildFlag = true
+	runCallback("OnFrame")
+	local ok, res
+	if build.calcsTab.mainEnv.weaponSet == set then
+		ok, res = pcall(fn, skillName(build.skillsTab.socketGroupList[group]))
+	else
+		ok = true
+	end
+	itemsTab.activeItemSet.weaponSet = oldSet
+	build.mainSocketGroup = oldMain
+	build.buildFlag = true
+	runCallback("OnFrame")
+	if not ok then error(res, 0) end
+	return res
+end
+
+-- Charm slots past what your belt allows don't count in PoB2's maths.
+local function charmLimit()
+	return build.calcsTab.mainOutput.CharmLimit or 0
+end
+
+local function slotIsUsable(slotName, slot)
+	if slot.inactive then return false end
+	local charmNum = slotName:match("^Charm (%d)$")
+	if charmNum then return tonumber(charmNum) <= charmLimit() end
+	if slot.weaponSet then return slot.weaponSet <= weaponSetCount() end
+	return slot.shown()
+end
+
+local function statChanges(base, output)
+	local tip = lineCollector()
+	build:AddStatComparesToTooltip(tip, base, output, "")
+	local changes = {}
+	for _, l in ipairs(tip.lines) do
+		local good = l:find(colorCodes.POSITIVE, 1, true) ~= nil
+		local text = stripColors(l):gsub("^%s+", "")
+		if text ~= "" and not text:match("^Player:$") and not text:match("^Minion:$") then
+			table.insert(changes, { text = text, good = good })
+		end
+	end
+	return changes
+end
+
+-- Flasks and charms barely move DPS or EHP, so judge them on their own numbers.
+local function usesPerFill(d)
+	if not d or not d.chargesMax or not d.chargesUsed or d.chargesUsed <= 0 then return 0 end
+	return math.floor(d.chargesMax / d.chargesUsed)
+end
+
+local function sideVerdict(mainPct, newUses, oldUses)
+	if mainPct >= 3 and newUses >= oldUses or newUses > oldUses and mainPct > -3 then return "STRONGER", 10 + mainPct end
+	if mainPct <= -3 and newUses <= oldUses or newUses < oldUses and mainPct < 3 then return "WEAKER", -10 + mainPct end
+	if math.abs(mainPct) < 3 and newUses == oldUses then return "NO REAL CHANGE", 0 end
+	return "TRADE-OFF", mainPct
+end
+
+local function flaskOrCharmVerdict(item, cur)
+	local lines = {}
+	-- higherIsBetter: compare new vs old; equal values are shown as neutral
+	local function add(fmt, new, old, higherIsBetter)
+		local line = { text = string.format(fmt, new, old) }
+		if math.abs(new - old) < 0.05 then line.neutral = true
+		else line.good = (new > old) == higherIsBetter end
+		table.insert(lines, line)
+	end
+	if item.base.flask then
+		local new, old = item.flaskData, cur and cur.flaskData
+		local kind = new.lifeTotal and "Life" or "Mana"
+		local rNew = new.lifeTotal or new.manaTotal or 0
+		if not old then return "STRONGER", 20, { { text = "Fills an empty flask slot", good = true } } end
+		local rOld = old.lifeTotal or old.manaTotal or 0
+		local dNew, dOld = new.duration or 0, old.duration or 0
+		local uNew, uOld = usesPerFill(new), usesPerFill(old)
+		add(kind .. " recovered per use: %d (was %d)", rNew, rOld, true)
+		add("Uses per full flask: %d (was %d)", uNew, uOld, true)
+		add("Recovery time: %.1fs (was %.1fs)", dNew, dOld, false)
+		-- Half "how much it heals", half "how fast it heals".
+		local ratePct = (dNew > 0 and dOld > 0) and pct(rNew / dNew, rOld / dOld) or 0
+		local v, score = sideVerdict((pct(rNew, rOld) + ratePct) / 2, uNew, uOld)
+		return v, score, lines
+	end
+	local new, old = item.charmData, cur and cur.charmData
+	if not old then return "STRONGER", 20, { { text = "Fills an empty charm slot", good = true } } end
+	local uNew, uOld = usesPerFill(new), usesPerFill(old)
+	add("Lasts %.1fs (was %.1fs)", new.duration or 0, old.duration or 0, true)
+	add("Uses per full charm: %d (was %d)", uNew, uOld, true)
+	if cur.baseName ~= item.baseName then
+		table.insert(lines, { text = "A different kind of charm (" .. item.baseName .. " instead of " .. cur.baseName
+			.. "), so it does something else", neutral = true })
+		return "DIFFERENT CHARM", 0, lines
+	end
+	local v, score = sideVerdict(pct(new.duration or 0, old.duration or 0), uNew, uOld)
+	return v, score, lines
+end
+
+local function compareInSlot(item, slotName, slot, calcFunc, base)
+	local itemsTab = build.itemsTab
+	local cur = itemsTab.items[slot.selItemId]
+	local output = calcFunc({ repSlotName = slotName, repItem = item }, true)
+	local dpsP = pct(dpsOf(output), dpsOf(base))
+	local ehpP = pct(output.TotalEHP or 0, base.TotalEHP or 0)
+	local problems = newProblems(base, output)
+	local levelReq = item.requirements and item.requirements.level or 0
+	if levelReq > (build.characterLevel or 100) then
+		table.insert(problems, 1, string.format("Needs level %d (you're level %d)", levelReq, build.characterLevel))
+	end
+	local v, score, own
+	if item.base.flask or item.base.charm then
+		v, score, own = flaskOrCharmVerdict(item, cur)
+		if #problems > 0 and v == "STRONGER" then v = "STRONGER (but check warnings)" end
+	else
+		v, score = verdict(dpsP, ehpP, problems)
+	end
+	local changes = own or {}
+	for _, c in ipairs(statChanges(base, output)) do table.insert(changes, c) end
+	return {
+		slot = slot.label or slotName,
+		slotName = slotName,
+		weaponSet = slot.weaponSet,
+		kind = item.base.flask and "flask" or item.base.charm and "charm" or slot.weaponSet and "weapon" or "gear",
+		replacing = cur and cur.name or "empty slot",
+		verdict = v, score = score,
+		dpsPct = dpsP, ehpPct = ehpP,
+		dps = dpsOf(output), dpsBefore = dpsOf(base),
+		lifeDiff = (output.Life or 0) - (base.Life or 0),
+		esDiff = (output.EnergyShield or 0) - (base.EnergyShield or 0),
+		problems = problems,
+		changes = changes,
+	}
+end
+
 function GC.compare(itemText)
 	itemText = itemText:gsub("\r\n", "\n")
 	local ok, item = pcall(function() return new("Item"):Item(itemText) end)
@@ -103,46 +296,49 @@ function GC.compare(itemText)
 	end
 	local itemsTab = build.itemsTab
 	itemsTab:UpdateSockets()
-	local calcFunc, base = build.calcsTab:GetMiscCalculator()
-	local env = build.calcsTab.mainEnv
-	local weaponSet = env and env.weaponSet or itemsTab.activeItemSet.weaponSet
+
+	-- Gear slots are compared as things are now; weapon slots are compared per weapon set,
+	-- each using a skill that set is actually used for.
+	local gearSlots, setSlots = {}, {}
+	for slotName, slot in pairs(itemsTab.slots) do
+		if itemsTab:IsItemValidForSlot(item, slotName) and slotIsUsable(slotName, slot) then
+			if slot.weaponSet then
+				setSlots[slot.weaponSet] = setSlots[slot.weaponSet] or {}
+				table.insert(setSlots[slot.weaponSet], slotName)
+			else
+				table.insert(gearSlots, slotName)
+			end
+		end
+	end
 
 	local results = {}
-	for slotName, slot in pairs(itemsTab.slots) do
-		if itemsTab:IsItemValidForSlot(item, slotName) and not slot.inactive
-			and (not slot.weaponSet or slot.weaponSet == weaponSet) and (slot.weaponSet or slot.shown()) then
-			local cur = itemsTab.items[slot.selItemId]
-			local output = calcFunc({ repSlotName = slotName, repItem = item }, true)
-			local tip = lineCollector()
-			build:AddStatComparesToTooltip(tip, base, output, "")
-			local changes = {}
-			for _, l in ipairs(tip.lines) do
-				local good = l:find(colorCodes.POSITIVE, 1, true) ~= nil
-				local text = stripColors(l):gsub("^%s+", "")
-				if text ~= "" and not text:match("^Player:$") and not text:match("^Minion:$") then
-					table.insert(changes, { text = text, good = good })
+	if #gearSlots > 0 then
+		local calcFunc, base = build.calcsTab:GetMiscCalculator()
+		for _, slotName in ipairs(gearSlots) do
+			table.insert(results, compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base))
+		end
+	end
+	local skippedSets = {}
+	for set = 1, weaponSetCount() do
+		if setSlots[set] then
+			local done = onWeaponSet(set, function(skill)
+				local calcFunc, base = build.calcsTab:GetMiscCalculator()
+				for _, slotName in ipairs(setSlots[set]) do
+					local r = compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base)
+					r.skill = skill
+					table.insert(results, r)
 				end
-			end
-			local dpsP = pct(dpsOf(output), dpsOf(base))
-			local ehpP = pct(output.TotalEHP or 0, base.TotalEHP or 0)
-			local problems = newProblems(base, output)
-			local v, score = verdict(dpsP, ehpP, problems)
-			table.insert(results, {
-				slot = slot.label or slotName,
-				slotName = slotName,
-				replacing = cur and cur.name or "empty slot",
-				verdict = v, score = score,
-				dpsPct = dpsP, ehpPct = ehpP,
-				dps = dpsOf(output), dpsBefore = dpsOf(base),
-				lifeDiff = (output.Life or 0) - (base.Life or 0),
-				esDiff = (output.EnergyShield or 0) - (base.EnergyShield or 0),
-				problems = problems,
-				changes = changes,
-			})
+				return true
+			end)
+			if not done then table.insert(skippedSets, set) end
 		end
 	end
 	if #results == 0 then
-		return json({ ok = false, item = item.name, error = "This item doesn't fit any slot your build uses (or it's not gear)." })
+		local msg = "This item doesn't fit any slot your build uses (or it's not gear)."
+		if #skippedSets > 0 then
+			msg = "None of your skills use weapon set " .. table.concat(skippedSets, " or ") .. ", so there's nothing to compare it with."
+		end
+		return json({ ok = false, item = item.name, error = msg })
 	end
 	table.sort(results, function(a, b) return a.score > b.score end)
 	GC.lastItem = item
@@ -180,6 +376,54 @@ function GC.equipText(slotName, itemText)
 	if not ok or not item or not item.base or not build.itemsTab.slots[slotName] then return json({ ok = false }) end
 	GC.lastItem, GC.lastText = item, itemText
 	return GC.equipLast(slotName)
+end
+
+-- Everything the inventory screen needs: what's in each slot, per weapon set.
+local GEAR_SLOTS = { "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Ring 3", "Belt",
+	"Flask 1", "Flask 2", "Charm 1", "Charm 2", "Charm 3", "Arm 1", "Arm 2", "Leg 1", "Leg 2",
+	"Prospero's Coin 1", "Prospero's Coin 2" }
+
+local function describeItem(item)
+	if not item then return nil end
+	return {
+		name = item.name, rarity = item.rarity, base = item.baseName, type = item.base and item.base.type,
+		twoHanded = item.base and item.base.tags and item.base.tags.twohand and true or false,
+		levelReq = item.requirements and item.requirements.level or 0,
+		text = item:BuildRaw(),
+	}
+end
+
+function GC.gear()
+	local itemsTab = build.itemsTab
+	local slots = {}
+	for _, slotName in ipairs(GEAR_SLOTS) do
+		local slot = itemsTab.slots[slotName]
+		if slot then
+			local shown = slotIsUsable(slotName, slot) or slot.selItemId ~= 0
+			if slotName:match("^Arm") or slotName:match("^Leg") then shown = slot.selItemId ~= 0 end
+			slots[slotName] = { shown = shown,
+				locked = not slotIsUsable(slotName, slot), item = describeItem(itemsTab.items[slot.selItemId]) }
+		end
+	end
+	local sets = {}
+	for set = 1, weaponSetCount() do
+		local s = { skill = skillName(build.skillsTab.socketGroupList[skillGroupForSet(set) or 0]) }
+		for _, hand in ipairs({ "Weapon 1", "Weapon 2" }) do
+			local slot = itemsTab.slots[set == 1 and hand or set == 2 and hand .. " Swap" or hand .. " Set 3"]
+			s[hand == "Weapon 1" and "main" or "off"] = { slotName = slot.slotName, item = describeItem(itemsTab.items[slot.selItemId]) }
+		end
+		sets[set] = s
+	end
+	return json({ ok = true, slots = slots, weaponSets = sets, activeSet = build.calcsTab.mainEnv.weaponSet,
+		charmLimit = charmLimit(), level = build.characterLevel })
+end
+
+-- Pick which skill's damage is measured for a weapon set (0 = let Gear Check choose).
+function GC.setSetSkill(set, index)
+	set, index = tonumber(set), tonumber(index)
+	if not set then return json({ ok = false }) end
+	GC.setSkills[set] = (index and index > 0) and index or nil
+	return json({ ok = true, skill = skillName(build.skillsTab.socketGroupList[skillGroupForSet(set) or 0]) })
 end
 
 -- Skills you can pick as the "main skill" (whose damage Gear Check compares).

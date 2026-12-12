@@ -31,7 +31,8 @@ except ImportError:
 
 GREEN, RED, YELLOW, GREY = "#4cd964", "#ff5c5c", "#ffcc33", "#9aa0a6"
 BG, BG2, FG = "#15171c", "#1f232b", "#e8e8e8"
-VERDICT_COLOURS = {"STRONGER": GREEN, "WEAKER": RED, "TRADE-OFF": YELLOW, "NO REAL CHANGE": GREY}
+VERDICT_COLOURS = {"STRONGER": GREEN, "WEAKER": RED, "TRADE-OFF": YELLOW, "NO REAL CHANGE": GREY,
+                   "DIFFERENT CHARM": YELLOW}
 MODIFIER_KEYS = {"ctrl", "shift", "alt", "alt gr", "windows", "left ctrl", "right ctrl", "left shift",
                  "right shift", "left alt", "right alt", "left windows", "right windows"}
 TYPING_KEYS = {"space", "enter", "tab", "backspace", "delete", "up", "down", "left", "right"}
@@ -565,10 +566,13 @@ class GearCheckApp:
             colour = VERDICT_COLOURS.get(v.split(" (")[0], FG)
             label(r["item"], 10, GREY)
             label(v, 22, colour, True)
-            label(f"in {best['slot']}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
-            label(f"Damage:   {signed_pct(best['dpsPct'])}    ({fmt_num(best['dpsBefore'])} → {fmt_num(best['dps'])} DPS)",
-                  11, pct_colour(best["dpsPct"], 1))
-            label(f"Toughness: {signed_pct(best['ehpPct'])}    (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
+            label(f"in {slot_name(best)}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
+            if best.get("kind") not in ("flask", "charm"):
+                using = f", {best['skill']}" if best.get("skill") else ""
+                label(f"Damage:   {signed_pct(best['dpsPct'])}    ({fmt_num(best['dpsBefore'])} → {fmt_num(best['dps'])} "
+                      f"DPS{using})", 11, pct_colour(best["dpsPct"], 1))
+                label(f"Toughness: {signed_pct(best['ehpPct'])}    (effective hit pool)", 11,
+                      pct_colour(best["ehpPct"], 3))
             extras = []
             if abs(best["lifeDiff"]) >= 1:
                 extras.append(f"Life {best['lifeDiff']:+.0f}")
@@ -585,17 +589,20 @@ class GearCheckApp:
             if details:
                 tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
                 for c in details:
-                    label(("▲ " if c["good"] else "▼ ") + c["text"], 9, GREEN if c["good"] else RED)
+                    if c.get("neutral"):
+                        label("• " + c["text"], 9, GREY)
+                    else:
+                        label(("▲ " if c.get("good") else "▼ ") + c["text"], 9, GREEN if c.get("good") else RED)
             if len(r["results"]) > 1:
                 tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
                 for o in r["results"][1:3]:
-                    label(f"In {o['slot']} instead (replacing {o['replacing']}): {o['verdict']}, "
-                          f"damage {signed_pct(o['dpsPct'])}", 9, GREY)
+                    dmg = "" if o.get("kind") in ("flask", "charm") else f", damage {signed_pct(o['dpsPct'])}"
+                    label(f"In {slot_name(o)} instead (replacing {o['replacing']}): {o['verdict']}{dmg}", 9, GREY)
 
             row = tk.Frame(f, bg=BG)
             row.pack(anchor="w", pady=(8, 0))
             self.last_slot = best["slotName"]
-            tk.Button(row, text=f"I equipped it ({best['slot']})", command=self.equipped_it, bg=BG2, fg=FG,
+            tk.Button(row, text=f"I equipped it ({slot_name(best)})", command=self.equipped_it, bg=BG2, fg=FG,
                       relief="flat", padx=8, pady=2).pack(side="left", padx=(0, 6))
             tk.Button(row, text="Close", command=self.close_popup, bg=BG2, fg=FG, relief="flat",
                       padx=8, pady=2).pack(side="left")
@@ -692,6 +699,18 @@ def make_no_activate(win):
         ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
     except Exception:
         pass
+
+
+SET_NUMERALS = {1: "I", 2: "II", 3: "III"}
+
+
+def slot_name(result):
+    """Plain-language slot name, e.g. 'main hand (weapon set II)' or 'Ring 1'."""
+    ws = result.get("weaponSet")
+    if not ws:
+        return result["slot"]
+    hand = "off hand" if result["slotName"].startswith("Weapon 2") else "main hand"
+    return f"{hand} (weapon set {SET_NUMERALS.get(ws, ws)})"
 
 
 def hotkey_problem(combo):
