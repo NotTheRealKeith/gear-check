@@ -306,12 +306,17 @@ local function compareInSlot(item, slotName, slot, calcFunc, base)
 	}
 end
 
-function GC.compare(itemText)
+local function parseItem(itemText)
 	itemText = itemText:gsub("\r\n", "\n")
 	local ok, item = pcall(function() return new("Item"):Item(itemText) end)
-	if not ok or not item or not item.base then
-		return json({ ok = false, error = "Couldn't read that item. Hover it in game and copy it with Ctrl+C.", detail = tostring(item) })
-	end
+	if not ok or not item or not item.base then return nil, tostring(item) end
+	return item, itemText
+end
+
+local NOT_READABLE = "Couldn't read that item. Hover it in game and copy it with Ctrl+C."
+
+-- Compare an item against every slot it fits. Returns a result table (see GC.compare).
+local function compareItem(item)
 	local itemsTab = build.itemsTab
 	itemsTab:UpdateSockets()
 
@@ -404,15 +409,145 @@ function GC.compare(itemText)
 		if #skippedSets > 0 then
 			msg = "None of your skills use weapon set " .. table.concat(skippedSets, " or ") .. ", so there's nothing to compare it with."
 		end
-		return json({ ok = false, item = item.name, error = msg })
+		return { ok = false, item = item.name, error = msg }
 	end
 	table.sort(results, function(a, b) return a.score > b.score end)
-	GC.lastItem = item
-	GC.lastText = itemText
 	if GC_TRAP_PATCHED and item.base.type == "TrapTool" then
 		results[1].note = "Trap weapons aren't officially in Path of Building yet, so treat this one as a rough estimate."
 	end
-	return json({ ok = true, item = item.name, rarity = item.rarity, results = results })
+	return { ok = true, item = item.name, rarity = item.rarity, results = results }
+end
+
+function GC.compare(itemText)
+	local item, text = parseItem(itemText)
+	if not item then return json({ ok = false, error = NOT_READABLE, detail = text }) end
+	local r = compareItem(item)
+	if r.ok then
+		GC.lastItem, GC.lastText = item, text
+	end
+	return json(r)
+end
+
+-- ===== "Finished": the item with the certain, cheap upgrades =====
+-- 20% quality (Armourer's Scrap / Whetstone / Etcher), rune sockets up to what an Artificer's Orb
+-- allows, and the best rune for your build in each empty socket. Nothing random (no exalts/Vaal).
+local MAX_QUALITY = 20
+local RUNE_TYPES = { Rune = true, SoulCore = true }
+
+local function isJewellery(item)
+	return item.type == "Ring" or item.type == "Amulet" or item.type == "Belt"
+end
+
+local function canTakeQuality(item)
+	return item.base.quality ~= nil and not isJewellery(item) and not item.base.flask and not item.base.charm
+		and item.type ~= "Quiver"
+end
+
+-- Artificer's Orb limit: 2 on body armour and two-handed weapons, 1 on other weapons and armour.
+local function socketCap(item)
+	if not (item.base.socketLimit and item.base.socketLimit > 0) or isJewellery(item) or item.type == "Quiver" then
+		return 0
+	end
+	local cap = (item.type == "Body Armour" or (item.base.tags and item.base.tags.twohand)) and 2 or 1
+	return math.min(cap, item.base.socketLimit)
+end
+
+local function copyItem(item)
+	return new("Item"):Item(item:BuildRaw())
+end
+
+-- The item with quality and sockets done, plus which sockets are still empty.
+local function finishBase(item)
+	local f = copyItem(item)
+	local changes = {}
+	local locked = item.corrupted or item.sanctified or item.mirrored
+	if not locked and canTakeQuality(f) and (f.quality or 0) < MAX_QUALITY then
+		table.insert(changes, string.format("Quality %d%% → %d%%", f.quality or 0, MAX_QUALITY))
+		f.quality = MAX_QUALITY
+	end
+	local have, cap = f.itemSocketCount or 0, locked and 0 or socketCap(f)
+	if have < cap then
+		table.insert(changes, (cap - have == 1) and "1 rune socket added" or ((cap - have) .. " rune sockets added"))
+		f.itemSocketCount = cap
+	end
+	f:UpdateRunes()
+	f:BuildAndParseRaw()
+	local empty = {}
+	for i = 1, f.itemSocketCount or 0 do
+		if not f.runes[i] or f.runes[i] == "None" then table.insert(empty, i) end
+	end
+	return f, changes, empty, locked
+end
+
+-- Runes and soul cores that fit this item and that you're high enough level to use.
+local function runeCandidates(item, locked)
+	local list = {}
+	for _, rune in ipairs(build.itemsTab:GetValidRunesForItem(item)) do
+		if rune.name ~= "None" and RUNE_TYPES[rune.type] and (rune.req or 1) <= (build.characterLevel or 100)
+			and not rune.limit and not rune.isSocketBound and (not locked or rune.canSocketInCorruptedSanctified) then
+			table.insert(list, rune)
+		end
+	end
+	return list
+end
+
+local function withRunes(f, sockets, runeName)
+	local r = copyItem(f)
+	for _, i in ipairs(sockets) do r.runes[i] = runeName end
+	r:UpdateRunes()
+	r:BuildAndParseRaw()
+	return r
+end
+
+-- Pick the rune that helps most in the slot the item does best in (its best "as listed" result).
+local function bestRune(f, empty, locked, target)
+	local candidates = runeCandidates(f, locked)
+	if #empty == 0 or #candidates == 0 or not target then return nil end
+	local function pickWith(calcFunc, base)
+		local best, bestScore
+		for _, rune in ipairs(candidates) do
+			local ok, r = pcall(withRunes, f, empty, rune.name)
+			if ok then
+				local out = calcFunc({ repSlotName = target.slotName, repItem = r }, true)
+				local score = pct(dpsOf(out), dpsOf(base)) + pct(out.TotalEHP or 0, base.TotalEHP or 0) * 0.5
+				if not bestScore or score > bestScore then best, bestScore = rune, score end
+			end
+		end
+		return best
+	end
+	if target.weaponSet then
+		return onWeaponSet(target.weaponSet, function()
+			return pickWith(build.calcsTab:GetMiscCalculator())
+		end)
+	end
+	return pickWith(build.calcsTab:GetMiscCalculator())
+end
+
+-- Compare the finished version of an item. The "I equipped it" item stays the one as listed.
+function GC.finish(itemText)
+	local item = parseItem(itemText)
+	if not item then return json({ ok = false, error = NOT_READABLE }) end
+	local asListed = compareItem(item)
+	if not asListed.ok then return json(asListed) end
+	local f, changes, empty, locked = finishBase(item)
+	local rune = bestRune(f, empty, locked, asListed.results[1])
+	if rune then
+		f = withRunes(f, empty, rune.name)
+		local effect = {}
+		for _, line in ipairs(rune.lines) do
+			if not line:match("^Bonded:") then table.insert(effect, line) end
+		end
+		table.insert(changes, rune.name .. " in " .. (#empty == 1 and "the empty socket" or ("all " .. #empty .. " sockets"))
+			.. ": " .. table.concat(effect, ", "))
+	end
+	local r = compareItem(f)
+	r.changes = changes
+	r.locked = locked and true or false
+	if #changes == 0 then
+		r.nothingToDo = locked and "This item is corrupted, so it can't be improved."
+			or "Nothing cheap left to add: it already has full quality and sockets."
+	end
+	return json(r)
 end
 
 -- "I equipped it": put the last compared item into a slot of the loaded build
