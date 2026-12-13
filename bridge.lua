@@ -655,72 +655,120 @@ local function existingAffixes(item, pool)
 	count(item.suffixes, "Suffix")
 	if found.labelled then return found end
 
-	local byShape = {}
-	for _, mod in pairs(pool) do
+	-- Plain copy: work it out from the mod text. A mod line can come from a single mod, or be part of a
+	-- "hybrid" mod that puts two or three lines in one slot (e.g. "+Evasion / +Energy Shield"). Several
+	-- explanations can fit, so we try every combination of hybrids and keep the one that needs the fewest
+	-- mods. Everything is done in a fixed order so the answer is the same every run.
+	local ids = {}
+	for id in pairs(pool) do table.insert(ids, id) end
+	table.sort(ids)
+	local byShape = {}  -- line shape -> the mods (with ids) that can produce that line
+	for _, id in ipairs(ids) do
+		local mod = pool[id]
 		for i = 1, #mod do
 			local shape = modShape(mod[i])
 			byShape[shape] = byShape[shape] or {}
-			table.insert(byShape[shape], mod)
+			table.insert(byShape[shape], { id = id, mod = mod })
 		end
 	end
 	-- Each mod line on the item, by shape, with its first number.
-	local lines = {}
+	local lines, shapes = {}, {}
 	for _, ml in ipairs(item.explicitModLines) do
 		if not (ml.crafted or ml.enchant or ml.rune or ml.implicit or ml.desecrated) then
 			for part in ml.line:gmatch("[^\n]+") do
-				lines[modShape(part)] = { value = tonumber(part:match("%-?%d+%.?%d*")) }
+				local shape = modShape(part)
+				if not lines[shape] then table.insert(shapes, shape) end
+				lines[shape] = { value = tonumber(part:match("%-?%d+%.?%d*")) }
 			end
 		end
 	end
+	table.sort(shapes)
 	local function range(modLine)
 		local lo, hi = modLine:match("%((%-?[%d%.]+)%-(%-?[%d%.]+)%)")
 		return tonumber(lo), tonumber(hi)
 	end
-	local function add(mod)
-		found[mod.type] = found[mod.type] + 1
-		found.groups[mod.group or mod.affix] = true
-	end
 
-	-- 1) Hybrids first (two lines, one slot): the tier whose first range fits the item's value.
-	--    What the hybrid explains of each line is taken off; anything left over is a second mod.
-	for shape, line in pairs(lines) do
-		for _, mod in ipairs(byShape[shape] or {}) do
-			if #mod > 1 and not line.hybrid then
-				local all = true
+	-- Hybrids that could be on the item: all their lines are there, and each line's value is at least the
+	-- hybrid's lowest roll for it.
+	local hybrids, seen = {}, {}
+	for _, shape in ipairs(shapes) do
+		for _, c in ipairs(byShape[shape] or {}) do
+			local mod = c.mod
+			if #mod > 1 and not seen[c.id] then
+				seen[c.id] = true
+				local fits = true
 				for i = 1, #mod do
-					if not lines[modShape(mod[i])] then all = false end
+					local l = lines[modShape(mod[i])]
+					local lo = range(mod[i])
+					if not l or (l.value and lo and l.value < lo) then fits = false end
 				end
-				local lo, hi = range(mod[1])
-				local first = lines[modShape(mod[1])]
-				if all and lo and first.value and first.value >= lo and first.value <= hi then
-					add(mod)
-					for i = 1, #mod do
-						local l = lines[modShape(mod[i])]
-						local _, top = range(mod[i])
-						l.hybrid = true
-						l.leftover = (l.value and top) and (l.value - top) or 0
+				if fits then table.insert(hybrids, c) end
+			end
+		end
+	end
+	table.sort(hybrids, function(a, b) return a.id < b.id end)
+	while #hybrids > 12 do table.remove(hybrids) end  -- never happens in practice; keeps the search small
+
+	-- How one explanation (a set of hybrids) accounts for the lines. Returns nil if it can't be right.
+	local function explain(chosen)
+		local result = { Prefix = 0, Suffix = 0, groups = {}, unknown = 0, mods = 0 }
+		local used = {}  -- shape -> { lo, hi } still to explain after the hybrids' rolls are taken off
+		for _, c in ipairs(chosen) do
+			result[c.mod.type] = result[c.mod.type] + 1
+			result.groups[c.mod.group or c.mod.affix] = true
+			result.mods = result.mods + 1
+			for i = 1, #c.mod do
+				local shape = modShape(c.mod[i])
+				if used[shape] then return nil end  -- two hybrids on the same line: not considered
+				local v = lines[shape].value
+				local lo, hi = range(c.mod[i])
+				if v and lo then used[shape] = { v - hi, v - lo } else used[shape] = { 0, 0 } end
+			end
+		end
+		for _, shape in ipairs(shapes) do
+			local left = used[shape]
+			if not (left and left[1] <= 0) then
+				-- This line (or what a hybrid leaves of it) needs one more single-line mod.
+				local kinds, pick = {}, nil
+				for _, c in ipairs(byShape[shape] or {}) do
+					if #c.mod == 1 then
+						local lo, hi = range(c.mod[1])
+						-- After a hybrid, the leftover must be something a single mod can roll.
+						if not left or not lo or (hi >= left[1] and lo <= left[2]) then
+							kinds[c.mod.type] = true
+							pick = pick or c.mod
+						end
 					end
 				end
+				if left and not pick then return nil end
+				if pick and not (kinds.Prefix and kinds.Suffix) then
+					result[pick.type] = result[pick.type] + 1
+					result.groups[pick.group or pick.affix] = true
+				else
+					result.unknown = result.unknown + 1
+				end
+				result.mods = result.mods + 1
 			end
 		end
+		return result
 	end
 
-	-- 2) Every other line (or what's left of a line after its hybrid) is one more mod.
-	for shape, line in pairs(lines) do
-		if not line.hybrid or line.leftover > 0 then
-			local kinds, pick = {}, nil
-			for _, mod in ipairs(byShape[shape] or {}) do
-				if #mod == 1 then
-					kinds[mod.type] = true
-					pick = pick or mod
-				end
-			end
-			if pick and not (kinds.Prefix and kinds.Suffix) then
-				add(pick)
-			else
-				found.unknown = found.unknown + 1
-			end
+	-- Try every combination of hybrids; fewest mods wins, then fewest hybrids (first found on a tie).
+	local best, bestHybrids
+	for mask = 0, 2 ^ #hybrids - 1 do
+		local chosen = {}
+		for i = 1, #hybrids do
+			if math.floor(mask / 2 ^ (i - 1)) % 2 == 1 then table.insert(chosen, hybrids[i]) end
 		end
+		local r = explain(chosen)
+		if r and (not best or r.mods < best.mods or (r.mods == best.mods and #chosen < bestHybrids)) then
+			best, bestHybrids = r, #chosen
+		end
+	end
+	if best then
+		found.Prefix, found.Suffix, found.groups, found.unknown = best.Prefix, best.Suffix, best.groups, best.unknown
+	else
+		found.unknown = #shapes  -- nothing fits; treat every line as using a slot
 	end
 	return found
 end
@@ -767,15 +815,22 @@ function GC.bestCase(itemText, tier)
 	end
 
 	-- Best tier of each mod group it could still roll, on the sides that have room.
-	local bestTier = {}
-	for _, mod in pairs(pool) do
+	-- (Sorted by id, so ties always go the same way.)
+	local ids = {}
+	for id in pairs(pool) do table.insert(ids, id) end
+	table.sort(ids)
+	local bestTier, groups = {}, {}
+	for _, id in ipairs(ids) do
+		local mod = pool[id]
 		local g = mod.group or mod.affix
 		if open[mod.type] > 0 and not have.groups[g] and (not bestTier[g] or mod.level > bestTier[g].level) then
+			if not bestTier[g] then table.insert(groups, g) end
 			bestTier[g] = mod
 		end
 	end
 	local candidates, items = {}, {}
-	for _, mod in pairs(bestTier) do
+	for _, g in ipairs(groups) do
+		local mod = bestTier[g]
 		local ok, it = pcall(withMods, f, { mod }, 1)
 		if ok and it then
 			table.insert(candidates, mod)
@@ -786,9 +841,12 @@ function GC.bestCase(itemText, tier)
 	local finishedScore = scoreItems(target, { f })[1] or 0
 	local ranked = {}
 	for i, mod in ipairs(candidates) do
-		if scores[i] then table.insert(ranked, { mod = mod, gain = scores[i] - finishedScore }) end
+		if scores[i] then table.insert(ranked, { mod = mod, gain = scores[i] - finishedScore, order = i }) end
 	end
-	table.sort(ranked, function(a, b) return a.gain > b.gain end)
+	table.sort(ranked, function(a, b)
+		if a.gain ~= b.gain then return a.gain > b.gain end
+		return a.order < b.order
+	end)
 
 	-- Fill each open slot with the best remaining mod, and count the ones that would help (+1 or more).
 	local chosen, taken = {}, { Prefix = 0, Suffix = 0 }
