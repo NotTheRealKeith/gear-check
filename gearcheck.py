@@ -704,10 +704,11 @@ class GearCheckApp:
         if self.popup is not p:
             return
         try:
+            tier = self.c.get("rune_tier", "best")
             if tab == "finished":
-                r = self.engine.finish(self.checked_text)
+                r = self.engine.finish(self.checked_text, tier)
             else:
-                r = self.engine.best_case(self.checked_text)
+                r = self.engine.best_case(self.checked_text, tier)
         except Exception as e:
             log(traceback.format_exc())
             r = {"ok": False, "error": f"Something went wrong: {e}"}
@@ -721,6 +722,17 @@ class GearCheckApp:
         self.place_popup(p)
         restore_foreground(self.popup_game_window)
         self.mark_inventory(r, tab)
+
+    def set_rune_tier(self, tier):
+        """You clicked the rune you have: remember it, and work Finished / Best case out again with it."""
+        if self.popup is None or tier == self.c.get("rune_tier"):
+            return
+        self.c["rune_tier"] = tier
+        self.save_cfg()
+        for t in ("finished", "best"):
+            self.tab_results.pop(t, None)
+        tab, self.current_tab = self.current_tab, None
+        self.select_tab(tab)
 
     def render_tab(self, r, tab):
         """Fill the popup body for one tab. r=None means it's still being worked out."""
@@ -799,8 +811,7 @@ class GearCheckApp:
                 dmg = "" if o.get("kind") in ("flask", "charm") else f", damage {signed_pct(o['dpsPct'])}"
                 label(f"In {slot_name(o)} instead (replacing {o['replacing']}): {o['verdict']}{dmg}", 9, GREY)
 
-    @staticmethod
-    def render_banner(body, r, tab, label):
+    def render_banner(self, body, r, tab, label):
         """Coloured box at the top of Finished / Best case: what this view assumes, readable at a glance."""
         look = TAB_LOOK[tab]
         box = tk.Frame(body, bg=look["banner"], padx=8, pady=5)
@@ -808,6 +819,24 @@ class GearCheckApp:
 
         def line(text, size=9, bold=False, colour=look["text"]):
             label(text, size, colour, bold, parent=box, bg=look["banner"])
+
+        def rune_row():
+            """One chip per rune tier with what it gives; click the one you have."""
+            tiers = r.get("runeTiers") or []
+            if len(tiers) < 2:
+                return
+            dmg = any(abs(t["dpsPct"]) >= 0.05 for t in tiers)
+            line("Which rune do you have? Click it (" + ("damage" if dmg else "toughness") + " with each):",
+                 colour=look["text"])
+            row = tk.Frame(box, bg=look["banner"])
+            row.pack(anchor="w", pady=(2, 0))
+            for t in tiers:
+                name = RUNE_TIER_NAMES.get(t["tier"]) or ("Soul core" if "Soul Core" in t["name"] else "Special")
+                chip = popup_button(row, f"{name} {pct_or_none(t['dpsPct'] if dmg else t['ehpPct'])}",
+                                    lambda k=t["tier"]: self.set_rune_tier(k), padx=6, pady=1)
+                if t["chosen"]:
+                    chip.configure(bg=look["tab"], fg="#ffffff", font=("Segoe UI", 9, "bold"))
+                chip.pack(side="left", padx=(0, 4))
 
         if tab == "finished":
             line("FINISHED: the item after cheap, certain upgrades", 10, True)
@@ -817,6 +846,7 @@ class GearCheckApp:
                 line(r["nothingToDo"], colour=FG)
             for c in r.get("changes", []):
                 line("+ " + c, colour=FG)
+            rune_row()
         else:
             line("BEST CASE: Finished, plus the best mods it could still roll", 10, True)
             if r is None or not r.get("ok"):
@@ -826,6 +856,9 @@ class GearCheckApp:
                     line(f"+ {a['text']}   (new {a['type'].lower()})", 10, colour=FG)
             else:
                 line("Same as Finished. " + (r.get("nothingToDo") or ""), colour=FG)
+            rune = next((c for c in r.get("changes", []) if " socket" in c and ":" in c), None)
+            if rune:
+                line("Rune: " + rune.split(" in ")[0] + "  (pick yours on the Finished tab)", colour=GREY)
 
     @staticmethod
     def render_best_notes(r, label):
@@ -939,6 +972,7 @@ def make_no_activate(win):
 
 SET_NUMERALS = {1: "I", 2: "II", 3: "III"}
 TAB_NAMES = {"listed": "As listed", "finished": "Finished", "best": "Best case"}
+RUNE_TIER_NAMES = {"lesser": "Lesser", "normal": "Normal", "greater": "Greater", "perfect": "Perfect"}
 # Each tab's own colour (selected tab, popup border, banner), so you can tell the views apart at a glance.
 TAB_LOOK = {
     "listed": {"tab": "#4a515e", "text": GREY, "banner": BG2},

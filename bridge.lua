@@ -505,10 +505,13 @@ end
 local function scoreItems(target, items)
 	local function run()
 		local calcFunc, base = build.calcsTab:GetMiscCalculator()
-		local scores = {}
+		-- scores.parts[i] keeps the damage % and toughness % separately, for showing per rune tier.
+		local scores = { parts = {} }
 		for i, it in ipairs(items) do
 			local out = calcFunc({ repSlotName = target.slotName, repItem = it }, true)
-			scores[i] = pct(dpsOf(out), dpsOf(base)) + pct(out.TotalEHP or 0, base.TotalEHP or 0) * 0.5
+			local dps, ehp = pct(dpsOf(out), dpsOf(base)), pct(out.TotalEHP or 0, base.TotalEHP or 0)
+			scores[i] = dps + ehp * 0.5
+			scores.parts[i] = { dps = dps, ehp = ehp }
 		end
 		return scores
 	end
@@ -516,10 +519,28 @@ local function scoreItems(target, items)
 	return run()
 end
 
+-- Rune tiers, lowest first. Regular runes come as "Lesser X Rune", "X Rune", "Greater X Rune" and
+-- "Perfect X Rune"; soul cores and one-off named runes are "other".
+local RUNE_TIERS = { "lesser", "normal", "greater", "perfect" }
+
+local function runeTier(rune, names)
+	if rune.type ~= "Rune" then return "other" end
+	local t = rune.name:match("^(%a+) .+ Rune$")
+	if t == "Lesser" or t == "Greater" or t == "Perfect" then return t:lower() end
+	if names["Lesser " .. rune.name] then return "normal" end
+	return "other"
+end
+
 -- Pick the rune that helps most in the slot the item does best in (its best "as listed" result).
-local function bestRune(f, empty, locked, target)
+-- `tier` ("lesser", "normal", "greater", "perfect", "other" = soul core or special rune; anything else
+-- means any rune) limits the pick to
+-- the runes the user actually has. If that tier isn't available at their level, the next one down is used.
+-- Also returns the best rune of every tier, with its damage % and toughness %, for the popup's rune row.
+local function bestRune(f, empty, locked, target, tier)
 	local candidates = runeCandidates(f, locked)
 	if #empty == 0 or #candidates == 0 or not target then return nil end
+	local names = {}
+	for _, rune in ipairs(candidates) do names[rune.name] = true end
 	local runes, items = {}, {}
 	for _, rune in ipairs(candidates) do
 		local ok, r = pcall(withRunes, f, empty, rune.name)
@@ -529,17 +550,41 @@ local function bestRune(f, empty, locked, target)
 		end
 	end
 	local scores = scoreItems(target, items)
-	local best, bestScore
+	local best, bestScore, perTier = nil, nil, {}
 	for i, rune in ipairs(runes) do
-		if scores[i] and (not bestScore or scores[i] > bestScore) then best, bestScore = rune, scores[i] end
+		if scores[i] then
+			if not bestScore or scores[i] > bestScore then best, bestScore = rune, scores[i] end
+			local t = runeTier(rune, names)
+			if not perTier[t] or scores[i] > perTier[t].score then
+				perTier[t] = { rune = rune, score = scores[i], parts = scores.parts[i] }
+			end
+		end
 	end
-	return best
+	local chosen = best
+	local wanted
+	for i, t in ipairs(RUNE_TIERS) do if t == tier then wanted = i end end
+	if tier == "other" and perTier.other then
+		chosen = perTier.other.rune
+	elseif wanted then
+		for i = wanted, 1, -1 do
+			if perTier[RUNE_TIERS[i]] then chosen = perTier[RUNE_TIERS[i]].rune; break end
+		end
+	end
+	local tiers = {}
+	for _, t in ipairs({ "lesser", "normal", "greater", "perfect", "other" }) do
+		local p = perTier[t]
+		if p then
+			table.insert(tiers, { tier = t, name = p.rune.name, dpsPct = p.parts.dps, ehpPct = p.parts.ehp,
+				chosen = p.rune == chosen })
+		end
+	end
+	return chosen, tiers
 end
 
 -- The finished item (quality, sockets, best rune), what was changed, and whether it's corrupted.
-local function finishedItem(item, target)
+local function finishedItem(item, target, tier)
 	local f, changes, empty, locked = finishBase(item)
-	local rune = bestRune(f, empty, locked, target)
+	local rune, tiers = bestRune(f, empty, locked, target, tier)
 	if rune then
 		f = withRunes(f, empty, rune.name)
 		local effect = {}
@@ -549,18 +594,19 @@ local function finishedItem(item, target)
 		table.insert(changes, rune.name .. " in " .. (#empty == 1 and "the empty socket" or ("all " .. #empty .. " sockets"))
 			.. ": " .. table.concat(effect, ", "))
 	end
-	return f, changes, locked
+	return f, changes, locked, tiers
 end
 
 -- Compare the finished version of an item. The "I equipped it" item stays the one as listed.
-function GC.finish(itemText)
+function GC.finish(itemText, tier)
 	local item = parseItem(itemText)
 	if not item then return json({ ok = false, error = NOT_READABLE }) end
 	local asListed = compareItem(item)
 	if not asListed.ok then return json(asListed) end
-	local f, changes, locked = finishedItem(item, asListed.results[1])
+	local f, changes, locked, tiers = finishedItem(item, asListed.results[1], tier)
 	local r = compareItem(f)
 	r.changes = changes
+	r.runeTiers = tiers
 	r.locked = locked and true or false
 	if #changes == 0 then
 		r.nothingToDo = locked and "This item is corrupted, so it can't be improved."
@@ -688,16 +734,16 @@ local function withMods(f, mods, roll)
 	return new("Item"):Item(table.concat(lines, "\n"))
 end
 
-function GC.bestCase(itemText)
+function GC.bestCase(itemText, tier)
 	local item = parseItem(itemText)
 	if not item then return json({ ok = false, error = NOT_READABLE }) end
 	local asListed = compareItem(item)
 	if not asListed.ok then return json(asListed) end
 	local target = asListed.results[1]
-	local f, changes, locked = finishedItem(item, target)
+	local f, changes, locked, tiers = finishedItem(item, target, tier)
 	local function notPossible(why)
 		local r = compareItem(f)
-		r.changes, r.nothingToDo = changes, why
+		r.changes, r.nothingToDo, r.runeTiers = changes, why, tiers
 		return json(r)
 	end
 	if locked then return notPossible("This item is corrupted, so no more mods can be added.") end
@@ -767,6 +813,7 @@ function GC.bestCase(itemText)
 	local final = #mods > 0 and withMods(f, mods, 1) or f
 	local r = compareItem(final)
 	r.changes = changes
+	r.runeTiers = tiers
 	r.added = added
 	r.open = open
 	r.useful = useful
