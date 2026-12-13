@@ -1,0 +1,16 @@
+"""Gear Check's window, popup and everything around them (the Python side).
+
+What each file does:
+    main_window.py     the control panel and the "check an item" flow; ties everything together
+    popup.py           the result popup: verdict, As listed / Finished / Best case tabs, rune chips
+    inventory_view.py  the inventory screen on the right of the control panel
+    hotkey.py          the global hotkey (F7 by default) and "Change hotkey..."
+    game_copy.py       copying the hovered item from the game, and giving keyboard focus back to it
+    settings.py        config.ini and gearcheck.log
+    saved_equips.py    equipped.json: items you told Gear Check you put on ("I equipped it")
+    find_pob.py        finding Path of Building 2 and your newest build on this PC
+    wording.py         how numbers and names are written in the window ("+13.2%", "main hand (weapon set II)")
+    colours.py         the colour scheme
+
+The game maths lives in pob_engine.py and bridge.lua (Path of Building 2 running inside Gear Check).
+"""
