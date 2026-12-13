@@ -348,10 +348,16 @@ class GearCheckApp:
         self.save_cfg()
         self.equipped_note = None
         self.build_info = info
-        self.apply_saved_equips()
+        dropped = self.apply_saved_equips()
         self.refresh_skills()
         self.show_build_info(self.build_info)
-        self.set_status("Ready. Hover an item in game and press " + self.hotkey.upper(), GREEN)
+        if dropped:
+            things = "an item" if dropped == 1 else f"{dropped} items"
+            self.set_status(f"Your PoB2 build was saved after you marked {things} as equipped, so Gear Check "
+                            f"now uses PoB2's gear for {'that slot' if dropped == 1 else 'those slots'}. "
+                            f"Ready: press {self.hotkey.upper()} in game.", GREEN)
+        else:
+            self.set_status("Ready. Hover an item in game and press " + self.hotkey.upper(), GREEN)
 
     def skill_key(self, weapon_set, main):
         """Config key for the skill picked for a weapon set of this build (main set keeps the old key)."""
@@ -426,11 +432,24 @@ class GearCheckApp:
                             f"{option['name']}.", GREEN)
 
     def apply_saved_equips(self):
+        """Put back gear you marked as equipped, except marks older than the build file.
+
+        Once you save the build in PoB2 again, PoB2 knows your gear, so older marks would only
+        overwrite it with stale items. Returns how many old marks were dropped."""
         saved = self.equips.get(self.build_path, {})
+        build_time = self.build_mtime or 0
+        stale = [slot for slot, entry in saved.items() if marked_time(entry) < build_time]
+        for slot in stale:
+            del saved[slot]
+        if stale:
+            log(f"dropped marks older than the build file: {stale}")
+            if not saved:
+                self.equips.pop(self.build_path, None)
+            self.save_equips()
         names = []
-        for slot, text in list(saved.items()):
+        for slot, entry in list(saved.items()):
             try:
-                res = self.engine.equip_text(slot, text)
+                res = self.engine.equip_text(slot, marked_text(entry))
                 if res.get("ok"):
                     names.append(f"{res['item']} ({res['slot']})")
             except Exception:
@@ -442,6 +461,7 @@ class GearCheckApp:
             self.forget_btn.pack(anchor="w", pady=(6, 0))
         else:
             self.forget_btn.pack_forget()
+        return len(stale)
 
     def save_equips(self):
         try:
@@ -567,16 +587,19 @@ class GearCheckApp:
         except Exception as e:
             log(traceback.format_exc())
             result = {"ok": False, "error": f"Something went wrong: {e}"}
+        self.checked_text = text
+        self.tab_results = {"listed": result}
         self.show_popup(result)
         self.mark_inventory(result)
 
-    def mark_inventory(self, r):
+    def mark_inventory(self, r, tab="listed"):
         """Light up the slots the checked item would go in, coloured by verdict."""
         if not r.get("ok"):
             return
         marks = {o["slotName"]: VERDICT_COLOURS.get(o["verdict"].split(" (")[0], FG) for o in r["results"]}
         best = r["results"][0]
-        summary = f"Last check: {r['item']}: {best['verdict']} in {slot_name(best)}"
+        how = "" if tab == "listed" else f" ({TAB_NAMES[tab].lower()})"
+        summary = f"Last check: {r['item']}{how}: {best['verdict']} in {slot_name(best)}"
         self.inv.show_result(marks, best["slotName"], best.get("weaponSet"), summary)
 
     # --- popup ---
@@ -589,92 +612,270 @@ class GearCheckApp:
             self.popup = None
 
     def show_popup(self, r):
+        """The result popup. Gear gets tabs: As listed / Finished / Best case."""
         self.close_popup()
         game_window = foreground_window()
         p = tk.Toplevel(self.root)
         self.popup = p
+        self.popup_game_window = game_window
         p.overrideredirect(True)
         p.attributes("-topmost", True)
         try:
             p.attributes("-alpha", 0.95)
         except tk.TclError:
             pass
-        p.configure(bg=BG, highlightthickness=1, highlightbackground="#3a404b")
+        p.configure(bg=BG, highlightthickness=2, highlightbackground="#3a404b")
         f = tk.Frame(p, bg=BG, padx=14, pady=10)
         f.pack()
 
-        def label(text, size=10, colour=FG, bold=False, pady=0):
-            tk.Label(f, text=text, font=("Segoe UI", size, "bold" if bold else "normal"), bg=BG, fg=colour,
-                     justify="left", wraplength=380).pack(anchor="w", pady=pady)
+        self.tab_buttons = {}
+        if r.get("ok"):
+            tk.Label(f, text=r["item"], font=("Segoe UI", 10), bg=BG, fg=GREY).pack(anchor="w")
+            if r["results"][0].get("kind") not in ("flask", "charm"):
+                bar = tk.Frame(f, bg=BG)
+                bar.pack(anchor="w", pady=(4, 2))
+                for key, name in TAB_NAMES.items():
+                    b = popup_button(bar, name, lambda k=key: self.select_tab(k), padx=10, pady=1)
+                    b.pack(side="left", padx=(0, 4))
+                    self.tab_buttons[key] = b
+        self.popup_body = tk.Frame(f, bg=BG)
+        self.popup_body.pack(anchor="w", fill="x")
 
-        if not r.get("ok"):
-            label(r.get("item") or "Gear Check", 11, FG, True)
-            label(r.get("error", "Couldn't check that item."), 10, YELLOW, pady=(4, 0))
-        else:
-            best = r["results"][0]
-            v = best["verdict"]
-            colour = VERDICT_COLOURS.get(v.split(" (")[0], FG)
-            label(r["item"], 10, GREY)
-            label(v, 22, colour, True)
-            label(f"in {slot_name(best)}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
-            if best.get("kind") not in ("flask", "charm"):
-                label("Your damage:", 10, GREY)
-                for o in [best] + best.get("otherSets", []):
-                    label("   " + damage_line(o), 11, pct_colour(o["dpsPct"], 1))
-                tough = "no change" if abs(best["ehpPct"]) < 0.05 else signed_pct(best["ehpPct"])
-                label(f"Your toughness: {tough}   (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
-            extras = []
-            if abs(best["lifeDiff"]) >= 1:
-                extras.append(f"Life {best['lifeDiff']:+.0f}")
-            if abs(best["esDiff"]) >= 1:
-                extras.append(f"Energy Shield {best['esDiff']:+.0f}")
-            if abs(best.get("moveDiff", 0)) >= 0.1:
-                extras.append(f"Movement speed {best['moveDiff']:+.0f}%")
-            if abs(best.get("rarityDiff", 0)) >= 1:
-                extras.append(f"Item rarity {best['rarityDiff']:+.0f}%")
-            if extras:
-                label("   ".join(extras), 10, FG)
-            for prob in best["problems"]:
-                label("⚠ " + prob, 10, YELLOW)
-            if best.get("note"):
-                label("ⓘ " + best["note"], 9, GREY)
-
-            details = [c for c in best["changes"]][:8]
-            if details:
-                tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
-                for c in details:
-                    if c.get("neutral"):
-                        label("• " + c["text"], 9, GREY)
-                    else:
-                        label(("▲ " if c.get("good") else "▼ ") + c["text"], 9, GREEN if c.get("good") else RED)
-            if len(r["results"]) > 1:
-                tk.Frame(f, bg="#3a404b", height=1).pack(fill="x", pady=6)
-                for o in r["results"][1:3]:
-                    dmg = "" if o.get("kind") in ("flask", "charm") else f", damage {signed_pct(o['dpsPct'])}"
-                    label(f"In {slot_name(o)} instead (replacing {o['replacing']}): {o['verdict']}{dmg}", 9, GREY)
-
+        if r.get("ok"):
             row = tk.Frame(f, bg=BG)
             row.pack(anchor="w", pady=(8, 0))
+            best = r["results"][0]
             self.last_slot = best["slotName"]
-            tk.Button(row, text=f"I equipped it ({slot_name(best)})", command=self.equipped_it, bg=BG2, fg=FG,
-                      relief="flat", padx=8, pady=2).pack(side="left", padx=(0, 6))
-            tk.Button(row, text="Close", command=self.close_popup, bg=BG2, fg=FG, relief="flat",
-                      padx=8, pady=2).pack(side="left")
-
+            # Always the item as listed: that's the one you actually picked up.
+            popup_button(row, f"I equipped it ({slot_name(best)})", self.equipped_it).pack(side="left", padx=(0, 6))
+            popup_button(row, "Close", self.close_popup).pack(side="left")
         tk.Label(f, text="Closes when you move the mouse away", font=("Segoe UI", 8), bg=BG,
                  fg="#5f6672").pack(anchor="w", pady=(6, 0))
+
+        self.current_tab = "listed"
+        self.render_tab(r, "listed")
         p.update_idletasks()
         x, y = p.winfo_pointerx() + 24, p.winfo_pointery() - 40
-        sw, sh = p.winfo_screenwidth(), p.winfo_screenheight()
-        x = min(max(0, x), sw - p.winfo_width() - 8)
-        y = min(max(0, y), sh - p.winfo_height() - 8)
-        p.geometry(f"+{x}+{y}")
+        self.popup_pos = (x, y)
+        self.place_popup(p)
         make_no_activate(p)
         restore_foreground(game_window)
         p.after(50, lambda: restore_foreground(game_window))
         self.popup_opened = time.time()
-        p.after(20000, lambda: self.close_popup() if self.popup is p else None)
+        p.after(1000, lambda: self._auto_close(p))
         p.after(300, lambda: self._watch_mouse(p))
+
+    def place_popup(self, p):
+        """Keep the popup's top-left where it first opened, but on screen whatever its new size."""
+        p.update_idletasks()
+        x, y = self.popup_pos
+        sw, sh = p.winfo_screenwidth(), p.winfo_screenheight()
+        x = min(max(0, x), sw - p.winfo_reqwidth() - 8)
+        y = min(max(0, y), sh - p.winfo_reqheight() - 8)
+        p.geometry(f"+{x}+{y}")
+
+    def _auto_close(self, p):
+        """Close 20 s after the popup opened or a tab was last clicked."""
+        if self.popup is not p:
+            return
+        if time.time() - self.popup_opened >= 20:
+            self.close_popup()
+        else:
+            p.after(1000, lambda: self._auto_close(p))
+
+    def select_tab(self, tab):
+        p = self.popup
+        if p is None:
+            return
+        self.popup_opened = time.time()
+        if tab == self.current_tab:
+            return
+        self.current_tab = tab
+        if tab in self.tab_results:
+            self.show_tab(p, tab)
+            return
+        # Finished / Best case take about a second, so say so before working it out.
+        self.render_tab(None, tab)
+        self.place_popup(p)
+        p.update()
+        p.after(20, lambda: self.work_out_tab(p, tab))
+
+    def work_out_tab(self, p, tab):
+        if self.popup is not p:
+            return
+        try:
+            tier = self.c.get("rune_tier", "best")
+            if tab == "finished":
+                r = self.engine.finish(self.checked_text, tier)
+            else:
+                r = self.engine.best_case(self.checked_text, tier)
+        except Exception as e:
+            log(traceback.format_exc())
+            r = {"ok": False, "error": f"Something went wrong: {e}"}
+        self.tab_results[tab] = r
+        if self.popup is p and self.current_tab == tab:
+            self.show_tab(p, tab)
+
+    def show_tab(self, p, tab):
+        r = self.tab_results[tab]
+        self.render_tab(r, tab)
+        self.place_popup(p)
+        restore_foreground(self.popup_game_window)
+        self.mark_inventory(r, tab)
+
+    def set_rune_tier(self, tier):
+        """You clicked the rune you have: remember it, and work Finished / Best case out again with it."""
+        if self.popup is None or tier == self.c.get("rune_tier"):
+            return
+        self.c["rune_tier"] = tier
+        self.save_cfg()
+        for t in ("finished", "best"):
+            self.tab_results.pop(t, None)
+        tab, self.current_tab = self.current_tab, None
+        self.select_tab(tab)
+
+    def render_tab(self, r, tab):
+        """Fill the popup body for one tab. r=None means it's still being worked out."""
+        look = TAB_LOOK[tab]
+        for key, b in self.tab_buttons.items():
+            on = key == tab
+            b.configure(bg=TAB_LOOK[key]["tab"] if on else BG2, fg="#ffffff" if on else TAB_LOOK[key]["text"],
+                        font=("Segoe UI", 9, "bold" if on else "normal"))
+        if self.popup is not None and self.tab_buttons:
+            self.popup.configure(highlightbackground=look["tab"])
+        body = self.popup_body
+        for w in body.winfo_children():
+            w.destroy()
+
+        def label(text, size=10, colour=FG, bold=False, pady=0, parent=None, bg=BG):
+            tk.Label(parent or body, text=text, font=("Segoe UI", size, "bold" if bold else "normal"), bg=bg,
+                     fg=colour, justify="left", wraplength=380).pack(anchor="w", pady=pady)
+
+        if tab != "listed":
+            self.render_banner(body, r, tab, label)
+        if r is None:
+            label("Working it out…", 11, GREY, pady=(10, 10))
+            return
+        if not r.get("ok"):
+            if tab == "listed":
+                label(r.get("item") or "Gear Check", 11, FG, True)
+            label(r.get("error", "Couldn't check that item."), 10, YELLOW, pady=(4, 0))
+            return
+
+        best = r["results"][0]
+        v = best["verdict"]
+        label(v, 22, VERDICT_COLOURS.get(v.split(" (")[0], FG), True)
+        label(f"in {slot_name(best)}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
+        if best.get("kind") not in ("flask", "charm"):
+            label("Your damage:", 10, GREY)
+            for o in [best] + best.get("otherSets", []):
+                label("   " + damage_line(o), 11, pct_colour(o["dpsPct"], 1))
+            label(f"Your toughness: {tough_text(best)}   (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
+            if tab != "listed":
+                for earlier in ("listed", "finished") if tab == "best" else ("listed",):
+                    o = same_slot(self.tab_results.get(earlier), best["slotName"])
+                    if o:
+                        label(f"{TAB_NAMES[earlier]} it was: damage {pct_or_none(o['dpsPct'])}, "
+                              f"toughness {tough_text(o)}", 9, GREY)
+        extras = []
+        if abs(best["lifeDiff"]) >= 1:
+            extras.append(f"Life {best['lifeDiff']:+.0f}")
+        if abs(best["esDiff"]) >= 1:
+            extras.append(f"Energy Shield {best['esDiff']:+.0f}")
+        if abs(best.get("moveDiff", 0)) >= 0.1:
+            extras.append(f"Movement speed {best['moveDiff']:+.0f}%")
+        if abs(best.get("rarityDiff", 0)) >= 1:
+            extras.append(f"Item rarity {best['rarityDiff']:+.0f}%")
+        if extras:
+            label("   ".join(extras), 10, FG)
+        for prob in best["problems"]:
+            label("⚠ " + prob, 10, YELLOW)
+        if best.get("note"):
+            label("ⓘ " + best["note"], 9, GREY)
+        if tab == "finished":
+            label("Compared with your gear as it is now (which may not be finished either).", 8, GREY, pady=(2, 0))
+        elif tab == "best":
+            self.render_best_notes(r, label)
+
+        details = best["changes"][:8 if tab == "listed" else 5]
+        if details:
+            tk.Frame(body, bg="#3a404b", height=1).pack(fill="x", pady=6)
+            for c in details:
+                if c.get("neutral"):
+                    label("• " + c["text"], 9, GREY)
+                else:
+                    label(("▲ " if c.get("good") else "▼ ") + c["text"], 9, GREEN if c.get("good") else RED)
+        if len(r["results"]) > 1:
+            tk.Frame(body, bg="#3a404b", height=1).pack(fill="x", pady=6)
+            for o in r["results"][1:3]:
+                dmg = "" if o.get("kind") in ("flask", "charm") else f", damage {signed_pct(o['dpsPct'])}"
+                label(f"In {slot_name(o)} instead (replacing {o['replacing']}): {o['verdict']}{dmg}", 9, GREY)
+
+    def render_banner(self, body, r, tab, label):
+        """Coloured box at the top of Finished / Best case: what this view assumes, readable at a glance."""
+        look = TAB_LOOK[tab]
+        box = tk.Frame(body, bg=look["banner"], padx=8, pady=5)
+        box.pack(fill="x", pady=(2, 6))
+
+        def line(text, size=9, bold=False, colour=look["text"]):
+            label(text, size, colour, bold, parent=box, bg=look["banner"])
+
+        def rune_row():
+            """One chip per rune tier with what it gives; click the one you have."""
+            tiers = r.get("runeTiers") or []
+            if len(tiers) < 2:
+                return
+            dmg = any(abs(t["dpsPct"]) >= 0.05 for t in tiers)
+            line("Which rune do you have? Click it (" + ("damage" if dmg else "toughness") + " with each):",
+                 colour=look["text"])
+            row = tk.Frame(box, bg=look["banner"])
+            row.pack(anchor="w", pady=(2, 0))
+            for t in tiers:
+                name = RUNE_TIER_NAMES.get(t["tier"]) or ("Soul core" if "Soul Core" in t["name"] else "Special")
+                chip = popup_button(row, f"{name} {pct_or_none(t['dpsPct'] if dmg else t['ehpPct'])}",
+                                    lambda k=t["tier"]: self.set_rune_tier(k), padx=6, pady=1)
+                if t["chosen"]:
+                    chip.configure(bg=look["tab"], fg="#ffffff", font=("Segoe UI", 9, "bold"))
+                chip.pack(side="left", padx=(0, 4))
+
+        if tab == "finished":
+            line("FINISHED: the item after cheap, certain upgrades", 10, True)
+            if r is None or not r.get("ok"):
+                return
+            if r.get("nothingToDo"):
+                line(r["nothingToDo"], colour=FG)
+            for c in r.get("changes", []):
+                line("+ " + c, colour=FG)
+            rune_row()
+        else:
+            line("BEST CASE: Finished, plus the best mods it could still roll", 10, True)
+            if r is None or not r.get("ok"):
+                return
+            if r.get("added"):
+                for a in r["added"]:
+                    line(f"+ {a['text']}   (new {a['type'].lower()})", 10, colour=FG)
+            else:
+                line("Same as Finished. " + (r.get("nothingToDo") or ""), colour=FG)
+            rune = next((c for c in r.get("changes", []) if " socket" in c and ":" in c), None)
+            if rune:
+                line("Rune: " + rune.split(" in ")[0] + "  (pick yours on the Finished tab)", colour=GREY)
+
+    @staticmethod
+    def render_best_notes(r, label):
+        """How many possible mods would help, and that Best case is a ceiling, not a promise."""
+        open_ = r.get("open")
+        if not open_:
+            return
+        sides = [f"{n} {side.lower()}{'' if n == 1 else 'es'}" for side, n in
+                 (("Prefix", open_["Prefix"]), ("Suffix", open_["Suffix"]))]
+        how = " (worked out from the mod text)" if r.get("estimated") else ""
+        label(f"Open mod slots: {sides[0]}, {sides[1]}{how}", 9, GREY, pady=(4, 0))
+        for side in ("Prefix", "Suffix"):
+            if open_[side] > 0 and r["possible"][side] > 0:
+                label(f"{r['useful'][side]} of {r['possible'][side]} {side.lower()}es it can still roll "
+                      f"would help you", 9, GREY)
+        label("The ceiling: every new mod at its best roll. Real Exalts are random, and high tiers are rare.",
+              8, GREY, pady=(2, 0))
 
     def _watch_mouse(self, p):
         """Close the popup once the mouse moves well away from it (it never takes focus from the game)."""
@@ -702,7 +903,7 @@ class GearCheckApp:
             res = self.engine.equip_last(slot)
             if res.get("ok"):
                 if res.get("text"):
-                    self.equips.setdefault(self.build_path, {})[slot] = res["text"]
+                    self.equips.setdefault(self.build_path, {})[slot] = {"text": res["text"], "time": time.time()}
                     self.save_equips()
                 saved = self.equips.get(self.build_path, {})
                 self.build_info.update(self.engine.summary())
@@ -745,6 +946,15 @@ def restore_foreground(hwnd):
         pass
 
 
+def popup_button(parent, text, command, padx=8, pady=2):
+    """A clickable label for the popup. Not a tk.Button: on Windows those are native controls, and when two
+    popups are created before the first is drawn (F7 pressed twice quickly) the new popup's buttons can fire
+    by themselves, which once meant a phantom "I equipped it". A label only reacts to a real mouse click."""
+    b = tk.Label(parent, text=text, bg=BG2, fg=FG, padx=padx, pady=pady, cursor="hand2", font=("Segoe UI", 9))
+    b.bind("<Button-1>", lambda e: command())
+    return b
+
+
 def make_no_activate(win):
     """Stop the popup from stealing keyboard focus from the game (Windows)."""
     if sys.platform != "win32":
@@ -761,6 +971,14 @@ def make_no_activate(win):
 
 
 SET_NUMERALS = {1: "I", 2: "II", 3: "III"}
+TAB_NAMES = {"listed": "As listed", "finished": "Finished", "best": "Best case"}
+RUNE_TIER_NAMES = {"lesser": "Lesser", "normal": "Normal", "greater": "Greater", "perfect": "Perfect"}
+# Each tab's own colour (selected tab, popup border, banner), so you can tell the views apart at a glance.
+TAB_LOOK = {
+    "listed": {"tab": "#4a515e", "text": GREY, "banner": BG2},
+    "finished": {"tab": "#2f6fb0", "text": "#8cc4ff", "banner": "#14283d"},
+    "best": {"tab": "#a8801c", "text": "#ffd27a", "banner": "#352a10"},
+}
 
 
 def slot_name(result):
@@ -772,6 +990,16 @@ def slot_name(result):
     return f"{hand} (weapon set {SET_NUMERALS.get(ws, ws)})"
 
 
+def marked_text(entry):
+    """Item text of a saved 'I equipped it' mark (older saves stored just the text)."""
+    return entry["text"] if isinstance(entry, dict) else entry
+
+
+def marked_time(entry):
+    """When the mark was made; 0 for older saves that didn't record it."""
+    return entry.get("time", 0) if isinstance(entry, dict) else 0
+
+
 def damage_line(r):
     """'Dagger Stab (set II): +9.0%  (301 → 328 DPS)', or 'no change' if it doesn't move."""
     who = r.get("skill") or "Main skill"
@@ -781,6 +1009,21 @@ def damage_line(r):
     if abs(r["dpsPct"]) < 0.05:
         return f"{who}: no change  ({fmt_num(r['dpsBefore'])} DPS)"
     return f"{who}: {signed_pct(r['dpsPct'])}  ({fmt_num(r['dpsBefore'])} → {fmt_num(r['dps'])} DPS)"
+
+
+def tough_text(r):
+    return "no change" if abs(r["ehpPct"]) < 0.05 else signed_pct(r["ehpPct"])
+
+
+def pct_or_none(v):
+    return "no change" if abs(v) < 0.05 else signed_pct(v)
+
+
+def same_slot(result, slot):
+    """The result for `slot` from another tab's check, if that tab has been worked out."""
+    if not result or not result.get("ok"):
+        return None
+    return next((o for o in result["results"] if o["slotName"] == slot), None)
 
 
 def hotkey_problem(combo):
