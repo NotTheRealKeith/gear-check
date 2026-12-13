@@ -499,38 +499,47 @@ local function withRunes(f, sockets, runeName)
 	return r
 end
 
+-- Score items in the slot of `target` (a result from compareItem) against what you wear now:
+-- +1 per 1% damage, +0.5 per 1% toughness (the same weighting as the verdict). Weapon slots are
+-- scored on their own weapon set with that set's skill.
+local function scoreItems(target, items)
+	local function run()
+		local calcFunc, base = build.calcsTab:GetMiscCalculator()
+		local scores = {}
+		for i, it in ipairs(items) do
+			local out = calcFunc({ repSlotName = target.slotName, repItem = it }, true)
+			scores[i] = pct(dpsOf(out), dpsOf(base)) + pct(out.TotalEHP or 0, base.TotalEHP or 0) * 0.5
+		end
+		return scores
+	end
+	if target.weaponSet then return onWeaponSet(target.weaponSet, run) or {} end
+	return run()
+end
+
 -- Pick the rune that helps most in the slot the item does best in (its best "as listed" result).
 local function bestRune(f, empty, locked, target)
 	local candidates = runeCandidates(f, locked)
 	if #empty == 0 or #candidates == 0 or not target then return nil end
-	local function pickWith(calcFunc, base)
-		local best, bestScore
-		for _, rune in ipairs(candidates) do
-			local ok, r = pcall(withRunes, f, empty, rune.name)
-			if ok then
-				local out = calcFunc({ repSlotName = target.slotName, repItem = r }, true)
-				local score = pct(dpsOf(out), dpsOf(base)) + pct(out.TotalEHP or 0, base.TotalEHP or 0) * 0.5
-				if not bestScore or score > bestScore then best, bestScore = rune, score end
-			end
+	local runes, items = {}, {}
+	for _, rune in ipairs(candidates) do
+		local ok, r = pcall(withRunes, f, empty, rune.name)
+		if ok then
+			table.insert(runes, rune)
+			table.insert(items, r)
 		end
-		return best
 	end
-	if target.weaponSet then
-		return onWeaponSet(target.weaponSet, function()
-			return pickWith(build.calcsTab:GetMiscCalculator())
-		end)
+	local scores = scoreItems(target, items)
+	local best, bestScore
+	for i, rune in ipairs(runes) do
+		if scores[i] and (not bestScore or scores[i] > bestScore) then best, bestScore = rune, scores[i] end
 	end
-	return pickWith(build.calcsTab:GetMiscCalculator())
+	return best
 end
 
--- Compare the finished version of an item. The "I equipped it" item stays the one as listed.
-function GC.finish(itemText)
-	local item = parseItem(itemText)
-	if not item then return json({ ok = false, error = NOT_READABLE }) end
-	local asListed = compareItem(item)
-	if not asListed.ok then return json(asListed) end
+-- The finished item (quality, sockets, best rune), what was changed, and whether it's corrupted.
+local function finishedItem(item, target)
 	local f, changes, empty, locked = finishBase(item)
-	local rune = bestRune(f, empty, locked, asListed.results[1])
+	local rune = bestRune(f, empty, locked, target)
 	if rune then
 		f = withRunes(f, empty, rune.name)
 		local effect = {}
@@ -540,12 +549,231 @@ function GC.finish(itemText)
 		table.insert(changes, rune.name .. " in " .. (#empty == 1 and "the empty socket" or ("all " .. #empty .. " sockets"))
 			.. ": " .. table.concat(effect, ", "))
 	end
+	return f, changes, locked
+end
+
+-- Compare the finished version of an item. The "I equipped it" item stays the one as listed.
+function GC.finish(itemText)
+	local item = parseItem(itemText)
+	if not item then return json({ ok = false, error = NOT_READABLE }) end
+	local asListed = compareItem(item)
+	if not asListed.ok then return json(asListed) end
+	local f, changes, locked = finishedItem(item, asListed.results[1])
 	local r = compareItem(f)
 	r.changes = changes
 	r.locked = locked and true or false
 	if #changes == 0 then
 		r.nothingToDo = locked and "This item is corrupted, so it can't be improved."
 			or "Nothing cheap left to add: it already has full quality and sockets."
+	end
+	return json(r)
+end
+
+-- ===== "Best case": Finished, plus the best mod in every open prefix/suffix slot =====
+-- PoB2's mod data says which mods a base can roll (weight 1) or not (0), but not how likely each
+-- is: PoE2 doesn't publish its spawn weights. So instead of odds, we count how many of the mods it
+-- could still roll would actually help.
+
+-- "+(30-39) to maximum Life" and "+37 to maximum Life" both become "+# to maximum life".
+local function modShape(line)
+	return (line:lower():gsub("%(%-?[%d%.]+%-%-?[%d%.]+%)", "#"):gsub("%-?%d+%.?%d*", "#"):gsub("%s+", " "))
+end
+
+-- Mods this base can roll, at this item level.
+local function rollableMods(item)
+	local list = {}
+	for modId, mod in pairs(item.affixes or {}) do
+		if (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 0) <= (item.itemLevel or 100)
+			and item:GetModSpawnWeight(mod) > 0 then
+			list[modId] = mod
+		end
+	end
+	return list
+end
+
+-- Which prefixes/suffixes the item already has. Advanced copy (Ctrl+Alt+C) labels them; plain copy
+-- doesn't, so then we match each mod line against what the base can roll.
+local function existingAffixes(item, pool)
+	local found = { Prefix = 0, Suffix = 0, groups = {}, unknown = 0, labelled = false }
+	local function count(list, kind)
+		for _, a in ipairs(list or {}) do
+			local mod = a.modId and item.affixes[a.modId]
+			if mod then
+				found[kind] = found[kind] + 1
+				found.groups[mod.group or a.modId] = true
+				found.labelled = true
+			end
+		end
+	end
+	count(item.prefixes, "Prefix")
+	count(item.suffixes, "Suffix")
+	if found.labelled then return found end
+
+	local byShape = {}
+	for _, mod in pairs(pool) do
+		for i = 1, #mod do
+			local shape = modShape(mod[i])
+			byShape[shape] = byShape[shape] or {}
+			table.insert(byShape[shape], mod)
+		end
+	end
+	-- Each mod line on the item, by shape, with its first number.
+	local lines = {}
+	for _, ml in ipairs(item.explicitModLines) do
+		if not (ml.crafted or ml.enchant or ml.rune or ml.implicit or ml.desecrated) then
+			for part in ml.line:gmatch("[^\n]+") do
+				lines[modShape(part)] = { value = tonumber(part:match("%-?%d+%.?%d*")) }
+			end
+		end
+	end
+	local function range(modLine)
+		local lo, hi = modLine:match("%((%-?[%d%.]+)%-(%-?[%d%.]+)%)")
+		return tonumber(lo), tonumber(hi)
+	end
+	local function add(mod)
+		found[mod.type] = found[mod.type] + 1
+		found.groups[mod.group or mod.affix] = true
+	end
+
+	-- 1) Hybrids first (two lines, one slot): the tier whose first range fits the item's value.
+	--    What the hybrid explains of each line is taken off; anything left over is a second mod.
+	for shape, line in pairs(lines) do
+		for _, mod in ipairs(byShape[shape] or {}) do
+			if #mod > 1 and not line.hybrid then
+				local all = true
+				for i = 1, #mod do
+					if not lines[modShape(mod[i])] then all = false end
+				end
+				local lo, hi = range(mod[1])
+				local first = lines[modShape(mod[1])]
+				if all and lo and first.value and first.value >= lo and first.value <= hi then
+					add(mod)
+					for i = 1, #mod do
+						local l = lines[modShape(mod[i])]
+						local _, top = range(mod[i])
+						l.hybrid = true
+						l.leftover = (l.value and top) and (l.value - top) or 0
+					end
+				end
+			end
+		end
+	end
+
+	-- 2) Every other line (or what's left of a line after its hybrid) is one more mod.
+	for shape, line in pairs(lines) do
+		if not line.hybrid or line.leftover > 0 then
+			local kinds, pick = {}, nil
+			for _, mod in ipairs(byShape[shape] or {}) do
+				if #mod == 1 then
+					kinds[mod.type] = true
+					pick = pick or mod
+				end
+			end
+			if pick and not (kinds.Prefix and kinds.Suffix) then
+				add(pick)
+			else
+				found.unknown = found.unknown + 1
+			end
+		end
+	end
+	return found
+end
+
+-- The item with extra mod lines (rolled at `roll`, 0 = worst, 1 = best) added as explicit mods.
+local function withMods(f, mods, roll)
+	local lines = { f:BuildRaw() }
+	for _, mod in ipairs(mods) do
+		for i = 1, #mod do table.insert(lines, itemLib.applyRange(mod[i], roll)) end
+	end
+	return new("Item"):Item(table.concat(lines, "\n"))
+end
+
+function GC.bestCase(itemText)
+	local item = parseItem(itemText)
+	if not item then return json({ ok = false, error = NOT_READABLE }) end
+	local asListed = compareItem(item)
+	if not asListed.ok then return json(asListed) end
+	local target = asListed.results[1]
+	local f, changes, locked = finishedItem(item, target)
+	local function notPossible(why)
+		local r = compareItem(f)
+		r.changes, r.nothingToDo = changes, why
+		return json(r)
+	end
+	if locked then return notPossible("This item is corrupted, so no more mods can be added.") end
+	if item.rarity ~= "RARE" then
+		return notPossible(item.rarity == "UNIQUE" and "Uniques can't get extra mods."
+			or "Only rare items can be Exalted. Make it rare first (Regal Orb), then check again.")
+	end
+
+	local pool = rollableMods(f)
+	local have = existingAffixes(f, pool)
+	-- A rare can have 3 prefixes and 3 suffixes. (PoB2 only sets affixLimit on items from its own crafter.)
+	local perSide = (f.affixLimit and f.affixLimit > 0) and f.affixLimit / 2 or 3
+	local open = { Prefix = math.max(perSide - have.Prefix, 0), Suffix = math.max(perSide - have.Suffix, 0) }
+	-- Lines we couldn't place still use up slots, so take them off the side with more room.
+	for _ = 1, have.unknown do
+		local side = open.Prefix >= open.Suffix and "Prefix" or "Suffix"
+		open[side] = math.max(open[side] - 1, 0)
+	end
+	if open.Prefix + open.Suffix == 0 then
+		return notPossible("No open mod slots: it already has " .. perSide .. " prefixes and " .. perSide .. " suffixes.")
+	end
+
+	-- Best tier of each mod group it could still roll, on the sides that have room.
+	local bestTier = {}
+	for _, mod in pairs(pool) do
+		local g = mod.group or mod.affix
+		if open[mod.type] > 0 and not have.groups[g] and (not bestTier[g] or mod.level > bestTier[g].level) then
+			bestTier[g] = mod
+		end
+	end
+	local candidates, items = {}, {}
+	for _, mod in pairs(bestTier) do
+		local ok, it = pcall(withMods, f, { mod }, 1)
+		if ok and it then
+			table.insert(candidates, mod)
+			table.insert(items, it)
+		end
+	end
+	local scores = scoreItems(target, items)
+	local finishedScore = scoreItems(target, { f })[1] or 0
+	local ranked = {}
+	for i, mod in ipairs(candidates) do
+		if scores[i] then table.insert(ranked, { mod = mod, gain = scores[i] - finishedScore }) end
+	end
+	table.sort(ranked, function(a, b) return a.gain > b.gain end)
+
+	-- Fill each open slot with the best remaining mod, and count the ones that would help (+1 or more).
+	local chosen, taken = {}, { Prefix = 0, Suffix = 0 }
+	local useful = { Prefix = 0, Suffix = 0 }
+	local total = { Prefix = 0, Suffix = 0 }
+	for _, c in ipairs(ranked) do
+		local side = c.mod.type
+		total[side] = total[side] + 1
+		if c.gain >= 1 then useful[side] = useful[side] + 1 end
+		if taken[side] < open[side] and c.gain > 0 then
+			taken[side] = taken[side] + 1
+			table.insert(chosen, c)
+		end
+	end
+	local mods, added = {}, {}
+	for _, c in ipairs(chosen) do
+		table.insert(mods, c.mod)
+		local text = {}
+		for i = 1, #c.mod do table.insert(text, itemLib.applyRange(c.mod[i], 1)) end
+		table.insert(added, { type = c.mod.type, text = table.concat(text, ", "), gain = c.gain })
+	end
+	local final = #mods > 0 and withMods(f, mods, 1) or f
+	local r = compareItem(final)
+	r.changes = changes
+	r.added = added
+	r.open = open
+	r.useful = useful
+	r.possible = total
+	r.estimated = not have.labelled
+	if #mods == 0 then
+		r.nothingToDo = "None of the mods it could still roll would help your build."
 	end
 	return json(r)
 end

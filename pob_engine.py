@@ -107,6 +107,10 @@ class PobEngine:
         """Compare the item as it would be with 20% quality, full sockets and the best rune."""
         return json.loads(self.call("return GC.finish(...)", item_text))
 
+    def best_case(self, item_text):
+        """Compare the finished item with the best mod in each open prefix/suffix slot."""
+        return json.loads(self.call("return GC.bestCase(...)", item_text))
+
     def equip_last(self, slot_name):
         return json.loads(self.call("return GC.equipLast(...)", slot_name))
 
