@@ -348,10 +348,16 @@ class GearCheckApp:
         self.save_cfg()
         self.equipped_note = None
         self.build_info = info
-        self.apply_saved_equips()
+        dropped = self.apply_saved_equips()
         self.refresh_skills()
         self.show_build_info(self.build_info)
-        self.set_status("Ready. Hover an item in game and press " + self.hotkey.upper(), GREEN)
+        if dropped:
+            things = "an item" if dropped == 1 else f"{dropped} items"
+            self.set_status(f"Your PoB2 build was saved after you marked {things} as equipped, so Gear Check "
+                            f"now uses PoB2's gear for {'that slot' if dropped == 1 else 'those slots'}. "
+                            f"Ready: press {self.hotkey.upper()} in game.", GREEN)
+        else:
+            self.set_status("Ready. Hover an item in game and press " + self.hotkey.upper(), GREEN)
 
     def skill_key(self, weapon_set, main):
         """Config key for the skill picked for a weapon set of this build (main set keeps the old key)."""
@@ -426,11 +432,24 @@ class GearCheckApp:
                             f"{option['name']}.", GREEN)
 
     def apply_saved_equips(self):
+        """Put back gear you marked as equipped, except marks older than the build file.
+
+        Once you save the build in PoB2 again, PoB2 knows your gear, so older marks would only
+        overwrite it with stale items. Returns how many old marks were dropped."""
         saved = self.equips.get(self.build_path, {})
+        build_time = self.build_mtime or 0
+        stale = [slot for slot, entry in saved.items() if marked_time(entry) < build_time]
+        for slot in stale:
+            del saved[slot]
+        if stale:
+            log(f"dropped marks older than the build file: {stale}")
+            if not saved:
+                self.equips.pop(self.build_path, None)
+            self.save_equips()
         names = []
-        for slot, text in list(saved.items()):
+        for slot, entry in list(saved.items()):
             try:
-                res = self.engine.equip_text(slot, text)
+                res = self.engine.equip_text(slot, marked_text(entry))
                 if res.get("ok"):
                     names.append(f"{res['item']} ({res['slot']})")
             except Exception:
@@ -442,6 +461,7 @@ class GearCheckApp:
             self.forget_btn.pack(anchor="w", pady=(6, 0))
         else:
             self.forget_btn.pack_forget()
+        return len(stale)
 
     def save_equips(self):
         try:
@@ -702,7 +722,7 @@ class GearCheckApp:
             res = self.engine.equip_last(slot)
             if res.get("ok"):
                 if res.get("text"):
-                    self.equips.setdefault(self.build_path, {})[slot] = res["text"]
+                    self.equips.setdefault(self.build_path, {})[slot] = {"text": res["text"], "time": time.time()}
                     self.save_equips()
                 saved = self.equips.get(self.build_path, {})
                 self.build_info.update(self.engine.summary())
@@ -770,6 +790,16 @@ def slot_name(result):
         return result["slot"]
     hand = "off hand" if result["slotName"].startswith("Weapon 2") else "main hand"
     return f"{hand} (weapon set {SET_NUMERALS.get(ws, ws)})"
+
+
+def marked_text(entry):
+    """Item text of a saved 'I equipped it' mark (older saves stored just the text)."""
+    return entry["text"] if isinstance(entry, dict) else entry
+
+
+def marked_time(entry):
+    """When the mark was made; 0 for older saves that didn't record it."""
+    return entry.get("time", 0) if isinstance(entry, dict) else 0
 
 
 def damage_line(r):
