@@ -1,6 +1,6 @@
 """How numbers, slots and results are written in the window and the popup.
 
-Everything here turns engine results (the JSON from bridge.lua) into short plain-language text.
+Everything here turns engine results (the JSON from engine/lua) into short plain-language text.
 Used by: main_window.py, popup.py.
 """
 from app.colours import GREEN, RED, FG

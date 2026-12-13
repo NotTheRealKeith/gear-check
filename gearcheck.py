@@ -5,7 +5,7 @@ makes your build STRONGER or WEAKER, using Path of Building 2's own maths on you
 
 This file only starts the app. The code lives in:
     app/      the window, popup, hotkey and settings (see app/__init__.py for a map)
-    pob_engine.py, bridge.lua   Path of Building 2 running inside Gear Check, and the Lua that compares
+    engine/   Path of Building 2 running inside Gear Check, and the Lua that does the comparing
 
 start_gearcheck.bat runs this file.
 """

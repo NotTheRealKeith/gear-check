@@ -12,5 +12,5 @@ What each file does:
     wording.py         how numbers and names are written in the window ("+13.2%", "main hand (weapon set II)")
     colours.py         the colour scheme
 
-The game maths lives in pob_engine.py and bridge.lua (Path of Building 2 running inside Gear Check).
+The game maths lives in engine/ (Path of Building 2 running inside Gear Check; see engine/__init__.py).
 """

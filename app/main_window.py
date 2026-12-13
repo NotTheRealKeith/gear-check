@@ -8,7 +8,7 @@ when you press the hotkey:
       -> check_text()                    (engine.compare, the PoB2 maths)
       -> popup.show()  and  mark_inventory()
 
-Start-up: startup() finds PoB2 and your build (find_pob.py), starts the engine (pob_engine.py),
+Start-up: startup() finds PoB2 and your build (find_pob.py), starts the engine (engine/pob_engine.py),
 loads the build, puts back the gear you marked as equipped (saved_equips.py) and turns on the hotkey.
 
 Everything here runs on Tk's main thread; PoB2 must only be called from that thread.
@@ -20,7 +20,7 @@ import tkinter as tk
 import traceback
 from tkinter import filedialog, messagebox
 
-from pob_engine import PobEngine
+from engine.pob_engine import PobEngine
 from app.colours import BG, BG2, FG, GREEN, RED, YELLOW, GREY, BUTTON_ACTIVE, FAINT, verdict_colour
 from app.find_pob import is_pob2_dir, find_pob2_dir, find_builds_dir, newest_build
 from app.game_copy import copy_hovered_item, read_clipboard

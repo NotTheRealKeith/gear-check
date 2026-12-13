@@ -9,7 +9,7 @@ rarity-coloured item names: never game artwork.
     click a slot     shows that item's mods underneath, and, for a slot lit up by the last check,
                      an "I equipped the checked item in this slot" button (calls on_equip(slot))
 
-Data comes from the engine's gear() (GC.gear in bridge.lua). Used by: main_window.py.
+Data comes from the engine's gear() (GC.gear in engine/lua/gear.lua). Used by: main_window.py.
 """
 import re
 import tkinter as tk
