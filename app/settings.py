@@ -13,6 +13,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the gear-check folder
 CONFIG_PATH = os.path.join(ROOT, "config.ini")
+ICON_PATH = os.path.join(ROOT, "assets", "gearcheck.ico")  # the logo (tools/make_icon.py draws it)
 LOG_PATH = os.path.join(ROOT, "gearcheck.log")
 EQUIPS_PATH = os.path.join(ROOT, "equipped.json")
 

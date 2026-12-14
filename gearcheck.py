@@ -27,6 +27,12 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sharp text on high-DPI screens
         except Exception:
             pass
+        try:
+            # Its own taskbar entry with Gear Check's logo, instead of Python's
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GearCheck.PoE2")
+        except Exception:
+            pass
     try:
         GearCheckApp().run()
     except Exception:

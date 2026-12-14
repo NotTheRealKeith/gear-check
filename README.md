@@ -35,6 +35,8 @@ Gear Check uses your own PoB2 copy, so its maths updates whenever PoB2 does. PoB
 | File | What it does |
 |---|---|
 | `gearcheck.py` | Starts Gear Check (`start_gearcheck.bat` runs it) |
+| `assets/`, `tools/make_icon.py` | The logo (`gearcheck.ico`), and the script that draws it |
+| `create_shortcut.bat` | Makes the desktop / Start menu shortcut |
 | **`app/`** | **The window and popup (Python)** |
 | `app/main_window.py` | The control panel, and what happens when you press the hotkey |
 | `app/popup.py` | The result popup: verdict, tabs, rune choice |
@@ -64,7 +66,7 @@ Every file starts with a short note on what it does and which other files it tal
 1. **Path of Building 2:** install it from the [official releases](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases), import your character, set your main skill and save (Ctrl+S).
    *Traps:* trap skills are currently only in PoB2's `dev` branch. Download it as a ZIP and point Gear Check at it with the **PoB2 folder...** button.
 2. **Python 3.12+ (64-bit)** from python.org. Tick "Add python.exe to PATH".
-3. Download this repo (Code → Download ZIP), unzip it, double-click **`install.bat`** and then **`start_gearcheck.bat`**.
+3. Download this repo (Code → Download ZIP), unzip it and double-click **`install.bat`**. It also puts a **Gear Check** shortcut with the logo on your desktop and in the Start menu; start Gear Check from there (or with `start_gearcheck.bat`). Moved the folder? Run `create_shortcut.bat` again.
 4. Set PoE2 to **Windowed** or **Windowed Fullscreen**, hover over an item and press **F7**.
 
 ## Using it

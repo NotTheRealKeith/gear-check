@@ -35,7 +35,7 @@ from app.clipboard_watch import ClipboardWatcher, looks_like_item
 from app.inventory_view import InventoryView
 from app.popup import ResultPopup
 from app.saved_equips import SavedEquips, marked_text
-from app.settings import Settings, log
+from app.settings import Settings, log, ICON_PATH
 from app.wording import SET_NUMERALS, TAB_NAMES, slot_name
 
 
@@ -61,6 +61,10 @@ class GearCheckApp:
 
         self.root = tk.Tk()
         self.root.title("Gear Check")
+        try:
+            self.root.iconbitmap(default=ICON_PATH)   # the logo, for this window and the popup
+        except tk.TclError:
+            pass
         self.root.configure(bg=BG)
         self.root.resizable(False, False)
         self.root.attributes("-topmost", False)
