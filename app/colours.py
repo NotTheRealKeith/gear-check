@@ -17,6 +17,10 @@ BUTTON_ACTIVE = "#2b313b"  # button while pressed
 DIVIDER = "#3a404b"        # thin lines between popup sections
 FAINT = "#5f6672"          # small hints ("Closes when you move the mouse away")
 
+# Background of the popup's Damage / Toughness tiles when that number clearly went up or down.
+GOOD_BG = "#16301f"
+BAD_BG = "#3a1b1e"
+
 # The big verdict word in the popup. Verdicts like "STRONGER (but check warnings)" use their first word.
 VERDICT_COLOURS = {"STRONGER": GREEN, "WEAKER": RED, "TRADE-OFF": YELLOW, "NO REAL CHANGE": GREY,
                    "DIFFERENT CHARM": YELLOW}

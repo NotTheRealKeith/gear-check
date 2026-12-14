@@ -6,8 +6,11 @@ What it shows, top to bottom:
         Finished    with 20% quality, rune sockets and a rune        (engine finish)
         Best case   Finished plus the best mods it could still roll  (engine best_case)
     a coloured banner saying what Finished / Best case assume, with the rune chips
-    the verdict (STRONGER / WEAKER ...), your damage per weapon set, your toughness, warnings
-    the stat changes, other slots it could go in, and the "I equipped it" / "Close" buttons
+    the verdict (STRONGER / WEAKER ...)
+    two big tiles: DAMAGE and TOUGHNESS, green when clearly better, red when clearly worse,
+        with the % and the actual amount; then the other weapon sets' skills, and warnings
+    the stat changes split into BETTER and WORSE columns, other slots it could go in,
+    and the "I equipped it" / "Close" buttons
 
 Finished and Best case take about a second, so they're only worked out when you click their tab,
 then kept for that check (tab_results).
@@ -22,15 +25,33 @@ import time
 import tkinter as tk
 import traceback
 
-from app.colours import BG, BG2, FG, GREEN, RED, YELLOW, GREY, DIVIDER, FAINT, TAB_LOOK, verdict_colour
+from app.colours import (BG, BG2, FG, GREEN, RED, YELLOW, GREY, DIVIDER, FAINT, GOOD_BG, BAD_BG, TAB_LOOK,
+                         verdict_colour)
 from app.game_copy import foreground_window, restore_foreground, make_no_activate
 from app.settings import log
-from app.wording import (TAB_NAMES, RUNE_TIER_NAMES, slot_name, damage_line, tough_text, pct_or_none,
-                         signed_pct, pct_colour)
+from app.wording import (TAB_NAMES, RUNE_TIER_NAMES, slot_name, skill_label, damage_amount, tough_text,
+                         pct_or_none, signed_pct, pct_colour, fmt_num)
 
 CLOSE_DISTANCE = 260   # px the mouse may move away before the popup closes
 CLOSE_AFTER = 20       # seconds without a click before the popup closes
 WRAP = 380             # text width in px
+TILE_WRAP = 170        # text width inside a Damage / Toughness tile and a Better / Worse column
+
+# When a change counts as clearly better or worse (the same lines the verdict uses, see helpers.lua).
+DAMAGE_STEP = 1        # % damage
+TOUGH_STEP = 3         # % toughness
+
+# PoB2 stat lines that repeat what the Damage / Toughness tiles show; left out of Better / Worse.
+IN_TILES = ("Combined Total Damage", "Combined DPS", "Full DPS", "Effective Hit Pool")
+
+
+def change_look(pct, step):
+    """(text colour, tile background, arrow) for a % change: green ▲ / red ▼ past `step`, else plain."""
+    if pct >= step:
+        return GREEN, GOOD_BG, "▲ "
+    if pct <= -step:
+        return RED, BAD_BG, "▼ "
+    return FG, BG2, ""
 
 
 def popup_button(parent, text, command, padx=8, pady=2):
@@ -256,15 +277,14 @@ class ResultPopup:
             label(r.get("error", "Couldn't check that item."), 10, YELLOW, pady=(4, 0))
             return
 
-        # Verdict for the best slot, and what it does to your damage and toughness.
+        # Verdict for the best slot, then what it does to your damage and toughness at a glance.
         best = r["results"][0]
         label(best["verdict"], 22, verdict_colour(best["verdict"]), True)
         label(f"in {slot_name(best)}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
         if best.get("kind") not in ("flask", "charm"):
-            label("Your damage:", 10, GREY)
-            for o in [best] + best.get("otherSets", []):
-                label("   " + damage_line(o), 11, pct_colour(o["dpsPct"], 1))
-            label(f"Your toughness: {tough_text(best)}   (effective hit pool)", 11, pct_colour(best["ehpPct"], 3))
+            self._render_tiles(best)
+            for o in best.get("otherSets", []):
+                self._render_other_set(o)
             if tab != "listed":
                 # What the earlier tabs said for the same slot, to show what crafting adds.
                 for earlier in ("listed", "finished") if tab == "best" else ("listed",):
@@ -272,19 +292,8 @@ class ResultPopup:
                     if o:
                         label(f"{TAB_NAMES[earlier]} it was: damage {pct_or_none(o['dpsPct'])}, "
                               f"toughness {tough_text(o)}", 9, GREY)
-        extras = []
-        if abs(best["lifeDiff"]) >= 1:
-            extras.append(f"Life {best['lifeDiff']:+.0f}")
-        if abs(best["esDiff"]) >= 1:
-            extras.append(f"Energy Shield {best['esDiff']:+.0f}")
-        if abs(best.get("moveDiff", 0)) >= 0.1:
-            extras.append(f"Movement speed {best['moveDiff']:+.0f}%")
-        if abs(best.get("rarityDiff", 0)) >= 1:
-            extras.append(f"Item rarity {best['rarityDiff']:+.0f}%")
-        if extras:
-            label("   ".join(extras), 10, FG)
         for prob in best["problems"]:
-            label("⚠ " + prob, 10, YELLOW)
+            label("⚠ " + prob, 10, YELLOW, pady=(2, 0))
         if best.get("note"):
             label("ⓘ " + best["note"], 9, GREY)
         if tab == "finished":
@@ -292,21 +301,98 @@ class ResultPopup:
         elif tab == "best":
             self._render_best_notes(r, label)
 
-        # PoB2's stat changes (fewer on the crafted tabs, to keep the popup short).
-        details = best["changes"][:8 if tab == "listed" else 5]
-        if details:
-            tk.Frame(body, bg=DIVIDER, height=1).pack(fill="x", pady=6)
-            for c in details:
-                if c.get("neutral"):
-                    label("• " + c["text"], 9, GREY)
-                else:
-                    label(("▲ " if c.get("good") else "▼ ") + c["text"], 9, GREEN if c.get("good") else RED)
+        # PoB2's stat changes, split into what gets better and what gets worse
+        # (fewer on the crafted tabs, to keep the popup short).
+        self._render_changes(best, 6 if tab == "listed" else 4, label)
         # Other slots the item fits.
         if len(r["results"]) > 1:
             tk.Frame(body, bg=DIVIDER, height=1).pack(fill="x", pady=6)
             for o in r["results"][1:3]:
                 dmg = "" if o.get("kind") in ("flask", "charm") else f", damage {signed_pct(o['dpsPct'])}"
                 label(f"In {slot_name(o)} instead (replacing {o['replacing']}): {o['verdict']}{dmg}", 9, GREY)
+
+    def _render_tiles(self, best):
+        """Two side-by-side tiles, DAMAGE and TOUGHNESS: a big coloured % and the actual amount,
+        so you can tell at a glance whether the item is a step up."""
+        row = tk.Frame(self.body, bg=BG)
+        row.pack(fill="x", pady=(0, 4))
+        row.columnconfigure(0, weight=1, uniform="tile")
+        row.columnconfigure(1, weight=1, uniform="tile")
+        tough_bits = []
+        if abs(best.get("lifeDiff", 0)) >= 1:
+            tough_bits.append(f"Life {best['lifeDiff']:+.0f}")
+        if abs(best.get("esDiff", 0)) >= 1:
+            tough_bits.append(f"Energy Shield {best['esDiff']:+.0f}")
+        ehp_diff = best.get("ehp", 0) - best.get("ehpBefore", 0)
+        ehp_amount = "effective hit pool" if abs(best["ehpPct"]) < 0.05 else f"{ehp_diff:+,.0f} effective hit pool"
+        self._tile(row, 0, "DAMAGE", best["dpsPct"], DAMAGE_STEP, damage_amount(best), skill_label(best))
+        self._tile(row, 1, "TOUGHNESS", best["ehpPct"], TOUGH_STEP, ehp_amount,
+                   "   ".join(tough_bits) or "how big a hit you can take")
+
+    @staticmethod
+    def _tile(parent, column, title, pct, step, amount, caption):
+        colour, bg, arrow = change_look(pct, step)
+        box = tk.Frame(parent, bg=bg, padx=10, pady=6, highlightthickness=1,
+                       highlightbackground=colour if bg != BG2 else DIVIDER)
+        box.grid(row=0, column=column, sticky="nsew", padx=(0, 6) if column == 0 else 0)
+        big = arrow + pct_or_none(pct) if abs(pct) >= 0.05 else "no change"
+        for text, font, fg in ((title, ("Segoe UI", 8, "bold"), GREY),
+                               (big, ("Segoe UI", 20, "bold"), colour),
+                               (amount, ("Segoe UI", 10, "bold"), colour),
+                               (caption, ("Segoe UI", 8), GREY)):
+            tk.Label(box, text=text, font=font, bg=bg, fg=fg, justify="left",
+                     wraplength=TILE_WRAP).pack(anchor="w")
+
+    def _render_other_set(self, o):
+        """One line for another weapon set's skill: 'Shrapnel Trap (set II)   ▼ -5.1%   -6.5 DPS'."""
+        colour, _, arrow = change_look(o["dpsPct"], DAMAGE_STEP)
+        row = tk.Frame(self.body, bg=BG)
+        row.pack(anchor="w", pady=(1, 0))
+        tk.Label(row, text=skill_label(o), font=("Segoe UI", 9), bg=BG, fg=GREY).pack(side="left")
+        if abs(o["dpsPct"]) < 0.05:
+            tk.Label(row, text=f"   no change  ({fmt_num(o['dpsBefore'])})", font=("Segoe UI", 9), bg=BG,
+                     fg=GREY).pack(side="left")
+            return
+        tk.Label(row, text="   " + arrow + signed_pct(o["dpsPct"]), font=("Segoe UI", 10, "bold"), bg=BG,
+                 fg=colour).pack(side="left")
+        tk.Label(row, text="   " + damage_amount(o), font=("Segoe UI", 9), bg=BG, fg=colour).pack(side="left")
+
+    def _render_changes(self, best, limit, label):
+        """PoB2's stat changes in two columns: BETTER (green) and WORSE (red)."""
+        # Leave out the lines the Damage / Toughness tiles already show.
+        changes = [c for c in best["changes"] if not any(t in c["text"] for t in IN_TILES)]
+        # Item rarity and movement speed aren't always in PoB2's list; add them if missing.
+        text = " ".join(c["text"] for c in changes)
+        if abs(best.get("rarityDiff", 0)) >= 1 and "Rarity" not in text:
+            changes.append({"text": f"{best['rarityDiff']:+.0f}% Item rarity", "good": best["rarityDiff"] > 0})
+        if abs(best.get("moveDiff", 0)) >= 0.1 and "Movement" not in text:
+            changes.append({"text": f"{best['moveDiff']:+.0f}% Movement speed", "good": best["moveDiff"] > 0})
+        good = [c["text"] for c in changes if not c.get("neutral") and c.get("good")]
+        bad = [c["text"] for c in changes if not c.get("neutral") and not c.get("good")]
+        neutral = [c["text"] for c in changes if c.get("neutral")]
+        if not (good or bad or neutral):
+            return
+        tk.Frame(self.body, bg=DIVIDER, height=1).pack(fill="x", pady=6)
+        if good or bad:
+            cols = tk.Frame(self.body, bg=BG)
+            cols.pack(fill="x")
+            cols.columnconfigure(0, weight=1, uniform="col")
+            cols.columnconfigure(1, weight=1, uniform="col")
+            for column, (title, items, colour, arrow) in enumerate((("BETTER", good, GREEN, "▲ "),
+                                                                    ("WORSE", bad, RED, "▼ "))):
+                col = tk.Frame(cols, bg=BG)
+                col.grid(row=0, column=column, sticky="nw", padx=(0, 8) if column == 0 else 0)
+                tk.Label(col, text=title, font=("Segoe UI", 8, "bold"), bg=BG, fg=colour).pack(anchor="w")
+                if not items:
+                    tk.Label(col, text="nothing", font=("Segoe UI", 9), bg=BG, fg=GREY).pack(anchor="w")
+                for t in items[:limit]:
+                    tk.Label(col, text=arrow + t, font=("Segoe UI", 9), bg=BG, fg=colour, justify="left",
+                             wraplength=TILE_WRAP).pack(anchor="w")
+                if len(items) > limit:
+                    tk.Label(col, text=f"+ {len(items) - limit} more", font=("Segoe UI", 8), bg=BG,
+                             fg=GREY).pack(anchor="w")
+        for t in neutral[:3]:
+            label("• " + t, 9, GREY)
 
     def _render_banner(self, r, tab, label):
         """Coloured box at the top of Finished / Best case: what this view assumes, readable at a glance."""

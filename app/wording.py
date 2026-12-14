@@ -19,15 +19,35 @@ def slot_name(result):
     return f"{hand} (weapon set {SET_NUMERALS.get(ws, ws)})"
 
 
-def damage_line(r):
-    """'Dagger Stab (set II): +9.0%  (301 → 328 DPS)', or 'no change' if it doesn't move."""
+def skill_label(r):
+    """'Viper Strike (set I)': the skill whose damage a result measured."""
     who = r.get("skill") or "Main skill"
     ws = r.get("weaponSet") or r.get("skillSet")
     if ws:
         who += f" (set {SET_NUMERALS.get(ws, ws)})"
+    return who
+
+
+def damage_unit(r):
+    """What the damage number counts: 'DPS', or 'damage per use' for skills like Viper Strike whose
+    poison matters more than how often they hit (PoB2 shows those as Combined Total Damage)."""
+    return "damage per use" if r.get("perUse") else "DPS"
+
+
+def damage_amount(r):
+    """'+1,455 damage per use' / '-6.5 DPS': the change in damage itself, not as a %."""
+    diff = r["dps"] - r["dpsBefore"]
     if abs(r["dpsPct"]) < 0.05:
-        return f"{who}: no change  ({fmt_num(r['dpsBefore'])} DPS)"
-    return f"{who}: {signed_pct(r['dpsPct'])}  ({fmt_num(r['dpsBefore'])} → {fmt_num(r['dps'])} DPS)"
+        return f"{fmt_num(r['dpsBefore'])} {damage_unit(r)}"
+    return f"{'+' if diff > 0 else '-'}{fmt_num(abs(diff))} {damage_unit(r)}"
+
+
+def damage_line(r):
+    """'Dagger Stab (set II): +9.0%  (301 → 328 DPS)', or 'no change' if it doesn't move."""
+    who, unit = skill_label(r), damage_unit(r)
+    if abs(r["dpsPct"]) < 0.05:
+        return f"{who}: no change  ({fmt_num(r['dpsBefore'])} {unit})"
+    return f"{who}: {signed_pct(r['dpsPct'])}  ({fmt_num(r['dpsBefore'])} → {fmt_num(r['dps'])} {unit})"
 
 
 def tough_text(r):

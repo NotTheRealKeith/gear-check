@@ -2,6 +2,7 @@
 --
 --   json(value)          turn a Lua table into the JSON text Gear Check's Python side reads
 --   dpsOf(output)        the DPS PoB2 shows for the main skill
+--   mainSkillShowsAverage()  true when that number is damage per use, not per second
 --   pct(new, old)        percentage change
 --   verdict(dps%, toughness%, problems)   the STRONGER / WEAKER / ... rules
 --
@@ -59,4 +60,5 @@ local function verdict(dpsPct, ehpPct, problems)
 	return v, score
 end
 
-GC.lib.helpers = { json = json, useJson = useJson, dpsOf = dpsOf, pct = pct, verdict = verdict }
+GC.lib.helpers = { json = json, useJson = useJson, dpsOf = dpsOf, pct = pct, verdict = verdict,
+	mainSkillShowsAverage = mainSkillShowsAverage }

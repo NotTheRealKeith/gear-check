@@ -20,6 +20,7 @@
 
 local H, S = GC.lib.helpers, GC.lib.skills
 local json, dpsOf, pct, verdict = H.json, H.dpsOf, H.pct, H.verdict
+local perUse = H.mainSkillShowsAverage  -- true: the damage number is per use (hit + poison), not DPS
 local skillName, skillGroupForSet, onWeaponSet = S.skillName, S.skillGroupForSet, S.onWeaponSet
 local weaponSetCount, throwsTraps, isTrapWeapon = S.weaponSetCount, S.throwsTraps, S.isTrapWeapon
 local flaskOrCharmVerdict = GC.lib.flasks.flaskOrCharmVerdict
@@ -122,7 +123,8 @@ local function compareInSlot(item, slotName, slot, calcFunc, base)
 		replacing = cur and cur.name or "empty slot",
 		verdict = v, score = score,
 		dpsPct = dpsP, ehpPct = ehpP,
-		dps = dpsOf(output), dpsBefore = dpsOf(base),
+		dps = dpsOf(output), dpsBefore = dpsOf(base), perUse = perUse(),
+		ehp = output.TotalEHP or 0, ehpBefore = base.TotalEHP or 0,
 		lifeDiff = (output.Life or 0) - (base.Life or 0),
 		esDiff = (output.EnergyShield or 0) - (base.EnergyShield or 0),
 		moveDiff = ((output.EffectiveMovementSpeedMod or 1) - (base.EffectiveMovementSpeedMod or 1)) * 100,
@@ -185,7 +187,8 @@ local function compareItem(item)
 						local o = cf({ repSlotName = r.slotName, repItem = item }, true)
 						r.otherSets = r.otherSets or {}
 						table.insert(r.otherSets, { weaponSet = set, skill = skill,
-							dpsPct = pct(dpsOf(o), dpsOf(b)), dpsBefore = dpsOf(b), dps = dpsOf(o) })
+							dpsPct = pct(dpsOf(o), dpsOf(b)), dpsBefore = dpsOf(b), dps = dpsOf(o),
+							perUse = perUse() })
 					end
 					return true
 				end)
