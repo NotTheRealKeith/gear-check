@@ -17,15 +17,14 @@ Used by: main_window.py (CharacterSheet.show after a build loads or gear changes
 """
 import tkinter as tk
 
-from app.colours import BG, BG2, FG, GREY, GREEN, RED, DIVIDER, FAINT
+from app.colours import BG, BG2, FG, GREY, GREEN, RED, DIVIDER, FAINT, RES_COLOURS
 from app.wording import fmt_num, res_penalty_text
 
 WIDTH = 380
 
 # Label colours for each stat, so the tiles read like the game's (red life, blue ES, ...).
 STAT_COLOURS = {
-    "Life": "#e36b6b", "Energy Shield": "#7fc4f0", "Mana": "#6f8cff", "Spirit": "#e3c46b",
-    "Fire": "#ff8a4c", "Cold": "#7fd0ff", "Lightning": "#ffe066", "Chaos": "#d27fff",
+    "Life": "#e36b6b", "Energy Shield": "#7fc4f0", "Mana": "#6f8cff", "Spirit": "#e3c46b", **RES_COLOURS,
 }
 
 

@@ -94,8 +94,9 @@ def res_penalty_text(penalty):
 
 
 def res_callout(r):
-    """One plain sentence about an elemental resistance that changes, and whether it's good news:
-    (text, "good" / "bad" / "warn" / "info"), or None when it doesn't change. Chaos isn't pushed."""
+    """A sentence for the resistance changes worth shouting about: reaching the cap, falling off it,
+    dropping, or spare over the cap changing. Returns (text, "good" / "bad" / "info"), or None
+    (also for plain gains below the cap: the resistance row already shows those). Chaos isn't pushed."""
     name, now, after, cap = r["name"], r["now"], r["after"], r["cap"]
     spare_now, spare_after = r["nowTotal"] - cap, r["afterTotal"] - cap
     if name == "Chaos":
@@ -105,11 +106,45 @@ def res_callout(r):
     if after < cap <= now:
         return f"⚠ {name} resistance falls off the cap ({now}% → {after}%, {cap - after}% short)", "bad"
     if after < now:
-        return f"⚠ {name} resistance drops to {after}% (was {now}%), {cap - after}% short of the cap", "warn"
-    if after > now:
-        return f"▲ {name} resistance {after - now:+d}%, {cap - after}% short of the cap now", "good"
+        return f"⚠ {name} resistance drops {now - after}% ({now}% → {after}%)", "bad"
     if after >= cap and spare_after != spare_now:
         if spare_after < spare_now:
             return f"{name} stays capped, spare over the cap {spare_now}% → {max(spare_after, 0)}%", "info"
         return f"{name} stays capped, spare over the cap {max(spare_now, 0)}% → {spare_after}%", "info"
     return None
+
+
+def res_toward_cap(resists):
+    """How much elemental resistance an item adds (or takes) below the cap, in total: what actually
+    helps. Resistance over the cap doesn't count. Chaos isn't counted (it's hard to cap in PoE2)."""
+    return sum(min(r["after"], r["cap"]) - min(r["now"], r["cap"]) for r in resists if r["name"] != "Chaos")
+
+
+# Market prices: the Market's "Copy item" adds a line like "Note: ~b/o 3 exalted" (or "~price 1/2 divine").
+CURRENCY_NAMES = {"exalted": "Exalted Orb", "exalt": "Exalted Orb", "divine": "Divine Orb", "chaos": "Chaos Orb",
+                  "regal": "Regal Orb", "alch": "Orb of Alchemy", "alchemy": "Orb of Alchemy",
+                  "aug": "Orb of Augmentation", "transmute": "Orb of Transmutation", "vaal": "Vaal Orb",
+                  "annul": "Orb of Annulment", "chance": "Orb of Chance", "mirror": "Mirror of Kalandra",
+                  "gold": "Gold"}
+
+
+def item_price(text):
+    """(amount, currency name) from the item's "Note: ~b/o 3 exalted" line, or None if it has no price."""
+    import re
+    m = re.search(r"^Note:\s*~(?:b/o|price)\s+([\d.]+)(?:/([\d.]+))?\s+(.+?)\s*$", text or "", re.M | re.I)
+    if not m:
+        return None
+    try:
+        amount = float(m.group(1)) / (float(m.group(2)) if m.group(2) else 1)
+    except (ValueError, ZeroDivisionError):
+        return None
+    if amount <= 0:
+        return None
+    word = m.group(3).strip().lower()
+    return amount, CURRENCY_NAMES.get(word, word.title())
+
+
+def price_text(price):
+    """'3 Exalted Orb' / '0.5 Divine Orb'."""
+    amount, name = price
+    return f"{fmt_num(amount)} {name}"

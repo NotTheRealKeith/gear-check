@@ -7,10 +7,12 @@ What it shows, top to bottom:
         Best case   Finished plus the best mods it could still roll  (engine best_case)
     a coloured banner saying what Finished / Best case assume, with the rune chips
     the verdict (STRONGER / WEAKER ...)
+    the price, for Market listings (their "Note: ~b/o 3 exalted" line): what it buys you, and per orb
     two big tiles: DAMAGE and TOUGHNESS, green when clearly better, red when clearly worse,
         with the % and the actual amount; then the other weapon sets' skills
-    the resistance row (gear only): each resistance now → after against the cap, and one line per
-        elemental resistance that changes (reaches the cap, falls off it, ...); then warnings
+    the resistance box (gear only): per resistance, the change big in green / red, now → after, and a bar
+        filling up to the cap (grey = kept, green = gained, red = lost); a total "toward the cap";
+        a sentence only when something happens (reaches the cap, falls off it, drops); then warnings
     the stat changes split into BETTER and WORSE columns, other slots it could go in,
     and the "I equipped it" / "Close" buttons
 
@@ -28,11 +30,12 @@ import tkinter as tk
 import traceback
 
 from app.colours import (BG, BG2, FG, GREEN, RED, YELLOW, GREY, DIVIDER, FAINT, GOOD_BG, BAD_BG, TAB_LOOK,
-                         verdict_colour)
+                         RES_COLOURS, BAR_TRACK, BAR_KEPT, verdict_colour)
 from app.game_copy import foreground_window, restore_foreground, make_no_activate
 from app.settings import log
 from app.wording import (TAB_NAMES, RUNE_TIER_NAMES, slot_name, skill_label, damage_amount, tough_text,
-                         pct_or_none, signed_pct, pct_colour, fmt_num, res_penalty_text, res_callout)
+                         pct_or_none, signed_pct, pct_colour, fmt_num, res_penalty_text, res_callout,
+                         res_toward_cap, item_price, price_text)
 
 CLOSE_DISTANCE = 260   # px the mouse may move away before the popup closes
 CLOSE_AFTER = 20       # seconds without a click before the popup closes
@@ -42,6 +45,7 @@ TILE_WRAP = 170        # text width inside a Damage / Toughness tile and a Bette
 # When a change counts as clearly better or worse (the same lines the verdict uses, see helpers.lua).
 DAMAGE_STEP = 1        # % damage
 TOUGH_STEP = 3         # % toughness
+RES_STEP = 5           # % elemental resistance toward the cap, for the price sentence
 
 # PoB2 stat lines that repeat what the Damage / Toughness tiles or the resistance row show;
 # left out of Better / Worse.
@@ -284,6 +288,9 @@ class ResultPopup:
         best = r["results"][0]
         label(best["verdict"], 22, verdict_colour(best["verdict"]), True)
         label(f"in {slot_name(best)}  (replacing {best['replacing']})", 9, GREY, pady=(0, 6))
+        price = item_price(self.checked_text)
+        if price and tab == "listed":
+            self._render_price(best, price)
         if best.get("kind") not in ("flask", "charm"):
             self._render_tiles(best)
             for o in best.get("otherSets", []):
@@ -363,48 +370,113 @@ class ResultPopup:
                  fg=colour).pack(side="left")
         tk.Label(row, text="   " + damage_amount(o), font=("Segoe UI", 9), bg=BG, fg=colour).pack(side="left")
 
+    def _render_price(self, best, price):
+        """For a Market listing: the price, and in one sentence what it buys you (and costs you)."""
+        amount, currency = price
+        gains, losses = [], []
+        if best.get("kind") not in ("flask", "charm"):
+            if best["dpsPct"] >= DAMAGE_STEP:
+                gains.append(f"{best['dpsPct']:+.1f}% damage")
+            elif best["dpsPct"] <= -DAMAGE_STEP:
+                losses.append(f"{-best['dpsPct']:.1f}% damage")
+            if best["ehpPct"] >= TOUGH_STEP:
+                gains.append(f"{best['ehpPct']:+.1f}% toughness")
+            elif best["ehpPct"] <= -TOUGH_STEP:
+                losses.append(f"{-best['ehpPct']:.1f}% toughness")
+            res = res_toward_cap(best.get("resists") or [])
+            if res >= RES_STEP:
+                gains.append(f"+{res}% resistance")
+            elif res <= -RES_STEP:
+                losses.append(f"{-res}% resistance")
+        elif best["verdict"].startswith("STRONGER"):
+            gains.append("a better flask or charm")
+        if gains and not losses:
+            colour, text = GREEN, "Worth it: " + ", ".join(gains)
+            first = best["dpsPct"] if best["dpsPct"] >= DAMAGE_STEP else (
+                best["ehpPct"] if best["ehpPct"] >= TOUGH_STEP else None)
+            if first is not None:
+                text += f"  ({first / amount:+.1f}% {'damage' if first is best['dpsPct'] else 'toughness'} " \
+                        f"per {currency})"
+        elif gains:
+            colour, text = YELLOW, "A trade: you get " + ", ".join(gains) + ", but lose " + ", ".join(losses)
+        elif losses:
+            colour, text = RED, "Not worth it: you'd lose " + ", ".join(losses)
+        else:
+            colour, text = RED, "Not worth it: nothing you'd notice gets better"
+        box = tk.Frame(self.body, bg=BG2, padx=10, pady=5, highlightthickness=1, highlightbackground=colour)
+        box.pack(fill="x", pady=(0, 6))
+        top = tk.Frame(box, bg=BG2)
+        top.pack(fill="x")
+        tk.Label(top, text="PRICE", font=("Segoe UI", 8, "bold"), bg=BG2, fg=GREY).pack(side="left")
+        tk.Label(top, text=price_text(price), font=("Segoe UI", 12, "bold"), bg=BG2, fg="#ffd27a").pack(
+            side="left", padx=(8, 0))
+        tk.Label(box, text=text, font=("Segoe UI", 9, "bold"), bg=BG2, fg=colour, justify="left",
+                 wraplength=WRAP - 20).pack(anchor="w")
+
     def _render_resists(self, best, label):
-        """RESISTANCES: one cell per resistance, now → after, coloured against the cap
-        (green capped, yellow below, red negative; chaos is only green when capped),
-        then a plain sentence for each elemental resistance that changes."""
+        """RESISTANCES: per resistance, the change big (green up / red down), now → after small, and a bar
+        that fills up to the cap: grey = what you keep, green = what you gain, red = what you lose.
+        Then the total toward the cap, and a sentence only when something happens."""
+        resists = best["resists"]
         box = tk.Frame(self.body, bg=BG2, padx=8, pady=5)
         box.pack(fill="x", pady=(6, 2))
         head = tk.Frame(box, bg=BG2)
         head.pack(fill="x")
         tk.Label(head, text="RESISTANCES", font=("Segoe UI", 8, "bold"), bg=BG2, fg=GREY).pack(side="left")
-        tk.Label(head, text=f"cap {best['resists'][0]['cap']}%  ·  {res_penalty_text(best.get('resPenalty'))}",
-                 font=("Segoe UI", 8), bg=BG2, fg=FAINT).pack(side="right")
+        total = res_toward_cap(resists)
+        if total:
+            tk.Label(head, text=f"{'▲' if total > 0 else '▼'} {total:+d}% toward the cap", font=("Segoe UI", 9, "bold"),
+                     bg=BG2, fg=GREEN if total > 0 else RED).pack(side="right")
+        else:
+            tk.Label(head, text="no change toward the cap", font=("Segoe UI", 8), bg=BG2, fg=GREY).pack(side="right")
         cells = tk.Frame(box, bg=BG2)
-        cells.pack(fill="x", pady=(2, 0))
-        for i, r in enumerate(best["resists"]):
+        cells.pack(fill="x", pady=(3, 0))
+        for i, r in enumerate(resists):
             cells.columnconfigure(i, weight=1, uniform="res")
             cell = tk.Frame(cells, bg=BG2)
-            cell.grid(row=0, column=i, sticky="w")
-            after, now, cap = r["after"], r["now"], r["cap"]
-            if after >= cap:
-                colour = GREEN
-            elif r["name"] == "Chaos":
-                colour = FG
-            else:
-                colour = YELLOW if after >= 0 else RED
+            cell.grid(row=0, column=i, sticky="w", padx=(0, 6))
+            now, after, cap = r["now"], r["after"], r["cap"]
             diff = after - now
+            tk.Label(cell, text=r["name"], font=("Segoe UI", 8, "bold"), bg=BG2,
+                     fg=RES_COLOURS.get(r["name"], GREY)).pack(anchor="w")
             if diff:
-                change, change_colour = ("▲ " if diff > 0 else "▼ ") + f"{diff:+d}", GREEN if diff > 0 else RED
+                big, colour = f"{'▲' if diff > 0 else '▼'} {diff:+d}", GREEN if diff > 0 else RED
             else:
-                change, change_colour = "no change", GREY
-            if after >= cap and r["afterTotal"] > cap:
-                change += f"  ({r['afterTotal'] - cap} spare)"
-            value = f"{now} → {after}" if diff else f"{after}"
-            tk.Label(cell, text=r["name"], font=("Segoe UI", 8), bg=BG2, fg=GREY).pack(anchor="w")
-            tk.Label(cell, text=value + "%", font=("Segoe UI", 11, "bold"), bg=BG2, fg=colour).pack(anchor="w")
-            tk.Label(cell, text=change, font=("Segoe UI", 8, "bold" if diff else "normal"), bg=BG2,
-                     fg=change_colour).pack(anchor="w")
+                big, colour = "–", GREY
+            tk.Label(cell, text=big, font=("Segoe UI", 13, "bold"), bg=BG2, fg=colour).pack(anchor="w")
+            tk.Label(cell, text=f"{now}% → {after}%" if diff else f"{after}%", font=("Segoe UI", 8), bg=BG2,
+                     fg=FG).pack(anchor="w")
+            self._res_bar(cell, now, after, cap)
+            if after >= cap:
+                spare = r["afterTotal"] - cap
+                status, status_colour = "capped" + (f", {spare} spare" if spare > 0 else ""), GREEN
+            else:
+                status, status_colour = f"{cap - after}% short", RED if after < 0 else GREY
+            tk.Label(cell, text=status, font=("Segoe UI", 7), bg=BG2, fg=status_colour).pack(anchor="w")
         colours = {"good": GREEN, "bad": RED, "warn": YELLOW, "info": GREY}
-        for r in best["resists"]:
+        for r in resists:
             said = res_callout(r)
             if said:
                 tk.Label(box, text=said[0], font=("Segoe UI", 9, "bold" if said[1] != "info" else "normal"),
                          bg=BG2, fg=colours[said[1]], justify="left", wraplength=WRAP - 20).pack(anchor="w")
+        tk.Label(box, text=f"cap {resists[0]['cap']}%  ·  {res_penalty_text(best.get('resPenalty'))}",
+                 font=("Segoe UI", 7), bg=BG2, fg=FAINT).pack(anchor="e", pady=(2, 0))
+
+    @staticmethod
+    def _res_bar(parent, now, after, cap, width=72, height=6):
+        """A bar from 0 to the cap: grey for what you have before and after, green for the gain,
+        red for the loss. Negative resistance shows as an empty bar."""
+        bar = tk.Canvas(parent, width=width, height=height, bg=BAR_TRACK, highlightthickness=0)
+        bar.pack(anchor="w", pady=(2, 1))
+
+        def x(v):
+            return max(0, min(v, cap)) / cap * width
+
+        low, high = x(min(now, after)), x(max(now, after))
+        if low > 0:
+            bar.create_rectangle(0, 0, low, height, fill=GREEN if min(now, after) >= cap else BAR_KEPT, width=0)
+        if high > low:
+            bar.create_rectangle(low, 0, high, height, fill=GREEN if after > now else RED, width=0)
 
     def _render_changes(self, best, limit, label):
         """PoB2's stat changes in two columns: BETTER (green) and WORSE (red)."""

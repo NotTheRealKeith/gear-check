@@ -17,6 +17,11 @@ BUTTON_ACTIVE = "#2b313b"  # button while pressed
 DIVIDER = "#3a404b"        # thin lines between popup sections
 FAINT = "#5f6672"          # small hints ("Closes when you move the mouse away")
 
+# Each resistance's own colour, for its name (like the game's fire / cold / lightning / chaos icons).
+RES_COLOURS = {"Fire": "#ff8a4c", "Cold": "#7fd0ff", "Lightning": "#ffe066", "Chaos": "#d27fff"}
+BAR_TRACK = "#2c313a"   # the empty part of a resistance bar
+BAR_KEPT = "#6b7280"    # the part of a resistance bar you have both before and after
+
 # Background of the popup's Damage / Toughness tiles when that number clearly went up or down.
 GOOD_BG = "#16301f"
 BAD_BG = "#3a1b1e"
