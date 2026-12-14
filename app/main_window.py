@@ -8,6 +8,11 @@ when you press the hotkey:
       -> check_text()                    (engine.compare, the PoB2 maths)
       -> popup.show()  and  mark_inventory()
 
+and when you copy an item yourself (the Market's "Copy item" button, Ctrl+C, the trade website), with
+"Check items I copy" on:
+
+    pump() -> clipboard_watch notices the new clipboard text -> check_text() -> popup.show()
+
 Start-up: startup() finds PoB2 and your build (find_pob.py), starts the engine (engine/pob_engine.py),
 loads the build, puts back the gear you marked as equipped (saved_equips.py) and turns on the hotkey.
 
@@ -26,6 +31,7 @@ from app.find_pob import is_pob2_dir, find_pob2_dir, find_builds_dir, newest_bui
 from app.game_copy import copy_hovered_item, read_clipboard
 from app.hotkey import Hotkey, hotkey_problem, MISSING as KEYBOARD_MISSING
 from app.character_sheet import CharacterSheet
+from app.clipboard_watch import ClipboardWatcher, looks_like_item
 from app.inventory_view import InventoryView
 from app.popup import ResultPopup
 from app.saved_equips import SavedEquips, marked_text
@@ -50,6 +56,8 @@ class GearCheckApp:
         self.build_mtime = None           # its save time when loaded (to notice re-saves in PoB2)
         self.build_info = {}              # skill, DPS, life ... shown in the panel
         self.equipped_note = None         # "Also wearing (marked in Gear Check): ..."
+        self.clip = ClipboardWatcher()    # notices items you copy (Market "Copy item" button)
+        self.next_clip_look = 0           # pump() counts down to the next clipboard look
 
         self.root = tk.Tk()
         self.root.title("Gear Check")
@@ -98,9 +106,38 @@ class GearCheckApp:
         self.hotkey_btn = panel_button(hrow, "Change hotkey...", self.change_hotkey, pady=1)
         self.hotkey_btn.pack(side="left", padx=(8, 0))
         self.show_hotkey()
+        # "Check items I copy": on by default; this is how the Market's "Copy item" button works.
+        crow = tk.Frame(f, bg=BG)
+        crow.pack(anchor="w", pady=(6, 0))
+        self.auto_label = tk.Label(crow, text="", font=("Segoe UI", 9), bg=BG, fg=GREY)
+        self.auto_label.pack(side="left")
+        self.auto_btn = panel_button(crow, "", self.toggle_auto_check, pady=1)
+        self.auto_btn.pack(side="left", padx=(8, 0))
+        self.show_auto_check()
         # Your build's numbers, laid out like PoE2's Character panel; filled by show_build_info().
         self.sheet = CharacterSheet(f)
         self.sheet.pack(anchor="w", fill="x", pady=(12, 0))
+
+    @property
+    def auto_check(self):
+        """Check items as soon as you copy them (config.ini auto_check, on unless turned off)."""
+        return self.settings.get("auto_check", "on") != "off" and self.clip.available()
+
+    def toggle_auto_check(self):
+        self.settings.set("auto_check", "off" if self.auto_check else "on")
+        self.settings.save()
+        self.clip.ignore_current()   # don't check what was copied while it was off
+        self.show_auto_check()
+
+    def show_auto_check(self):
+        if not self.clip.available():
+            self.auto_label.config(text="Checking copied items only works on Windows")
+            self.auto_btn.pack_forget()
+            return
+        on = self.auto_check
+        self.auto_label.config(text="Market: click 'Copy item' on a listing to check it" if on
+                               else "Copied items aren't checked automatically", fg=GREY)
+        self.auto_btn.config(text="Turn off" if on else "Turn on")
 
     def set_status(self, text, colour=GREY):
         """The line under the title: what Gear Check is doing, or what went wrong."""
@@ -241,7 +278,21 @@ class GearCheckApp:
                     self.check_from_game()
         except queue.Empty:
             pass
+        # About 4 times a second: has an item been copied (Market "Copy item" button, Ctrl+C, trade site)?
+        self.next_clip_look -= 1
+        if self.next_clip_look <= 0:
+            self.next_clip_look = 8
+            self.check_copied_item()
         self.root.after(30, self.pump)
+
+    def check_copied_item(self):
+        """If you've just copied an item and "Check items I copy" is on, check it."""
+        if not self.clip.changed() or not self.auto_check or not self.engine or not self.build_path:
+            return
+        text = read_clipboard(self.root)
+        if looks_like_item(text):
+            self.popup.close()
+            self.check_text(text)
 
     # ---------- the build ----------
 
@@ -434,6 +485,7 @@ class GearCheckApp:
         if not self.engine or not self.build_path:
             return
         text = copy_hovered_item(self.root, self.hotkey_combo)
+        self.clip.ignore_current()   # checked here already; the clipboard watcher mustn't check it again
         if not text.strip():
             self.popup.show({"ok": False, "error": "Nothing was copied. Keep the mouse on the item until the popup "
                                                    "appears. If it keeps happening: hover the item, press Ctrl+C "

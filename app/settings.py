@@ -32,6 +32,7 @@ class Settings:
         pob_dir             your Path of Building 2 folder
         build_file          the build you last loaded
         rune_tier           the rune tier you said you have (lesser / normal / greater / perfect / other)
+        auto_check          "off" stops checking items as soon as you copy them (on by default)
         skill_<build>       the skill picked for the main weapon set of that build
         skill<N>_<build>    the skill picked for weapon set N of that build
 

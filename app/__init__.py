@@ -7,6 +7,7 @@ What each file does:
     character_sheet.py your build's numbers (life, resistances, ...) laid out like PoE2's Character panel
     hotkey.py          the global hotkey (F7 by default) and "Change hotkey..."
     game_copy.py       copying the hovered item from the game, and giving keyboard focus back to it
+    clipboard_watch.py noticing items you copy yourself (the Market's "Copy item" button), to check them
     settings.py        config.ini and gearcheck.log
     saved_equips.py    equipped.json: items you told Gear Check you put on ("I equipped it")
     find_pob.py        finding Path of Building 2 and your newest build on this PC
