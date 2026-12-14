@@ -1,0 +1,45 @@
+# Builds GearCheck.exe on GitHub's Windows servers when you publish a Release, and attaches
+# GearCheck-<version>.zip to that Release. Nothing runs on normal pushes.
+#
+# How to publish one: see "Making a release" in README.md.
+# The build recipe itself is gearcheck.spec (PyInstaller, "one folder" mode).
+
+name: Build GearCheck.exe for a release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write   # needed to attach the zip to the release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Get the code of this release
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          architecture: x64
+
+      - name: Install PyInstaller and Gear Check's one dependency
+        run: python -m pip install --upgrade pip pyinstaller -r requirements.txt
+
+      - name: Build GearCheck.exe
+        run: python -m PyInstaller gearcheck.spec --noconfirm
+
+      - name: Zip the GearCheck folder
+        shell: pwsh
+        run: |
+          # Personal files must never ship; they aren't in git, but make sure.
+          Remove-Item dist/GearCheck/config.ini, dist/GearCheck/equipped.json, dist/GearCheck/gearcheck.log -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/GearCheck -DestinationPath "GearCheck-${{ github.event.release.tag_name }}.zip"
+
+      - name: Attach the zip to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "GearCheck-${{ github.event.release.tag_name }}.zip" --clobber

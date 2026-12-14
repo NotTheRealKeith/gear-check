@@ -1,21 +1,30 @@
-"""Inventory screen for the control panel.
+"""The inventory screen on the right of the control panel.
 
-Laid out like Path of Exile 2's inventory (same slot positions and sizes), drawn with
-plain boxes and item names: no game artwork. Data comes from GC.gear() in bridge.lua.
+Laid out like Path of Exile 2's inventory (same slot positions and sizes), drawn with plain boxes and
+rarity-coloured item names: never game artwork.
+
+    I / II tabs      switch weapon sets: the selected set fills the big weapon boxes, the other set
+                     the small side boxes. A two-handed weapon shows a "(both hands)" placeholder.
+    after a check    the slots the item fits are coloured by verdict (show_result)
+    click a slot     shows that item's mods underneath, and, for a slot lit up by the last check,
+                     an "I equipped the checked item in this slot" button (calls on_equip(slot))
+
+Data comes from the engine's gear() (GC.gear in engine/lua/gear.lua). Used by: main_window.py.
 """
 import re
 import tkinter as tk
 
-BG = "#15171c"
+from app.colours import BG, FG
+from app.wording import SET_NUMERALS
+
+# Colours only used here.
 SLOT_BG = "#1b1e24"
 LOCKED_BG = "#101216"
 SLOT_EDGE = "#3a3f49"
 SELECTED_EDGE = "#c8a860"
 LABEL = "#6b717c"
 DIM = "#4a4f58"
-FG = "#e8e8e8"
 RARITY = {"NORMAL": "#c8c8c8", "MAGIC": "#8888ff", "RARE": "#ffff77", "UNIQUE": "#af6025", "RELIC": "#60c060"}
-SET_NUMERALS = {1: "I", 2: "II", 3: "III"}
 
 # Slot boxes as x, y, width, height, measured on a 885 x 780 screenshot of the game's inventory.
 LAYOUT = {
