@@ -37,6 +37,7 @@ Gear Check uses your own PoB2 copy, so its maths updates whenever PoB2 does. PoB
 | `gearcheck.py` | Starts Gear Check (`start_gearcheck.bat` runs it) |
 | `assets/`, `tools/make_icon.py` | The logo (`gearcheck.ico`), and the script that draws it |
 | `create_shortcut.bat` | Makes the desktop / Start menu shortcut |
+| `gearcheck.spec`, `.github/workflows/release.yml` | How `GearCheck.exe` is built, and GitHub building it for each Release |
 | **`app/`** | **The window and popup (Python)** |
 | `app/main_window.py` | The control panel, and what happens when you press the hotkey |
 | `app/popup.py` | The result popup: verdict, tabs, rune choice |
@@ -61,13 +62,46 @@ Gear Check uses your own PoB2 copy, so its maths updates whenever PoB2 does. PoB
 
 Every file starts with a short note on what it does and which other files it talks to.
 
-## Setup (Windows)
+## Install (no Python needed)
 
-1. **Path of Building 2:** install it from the [official releases](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases), import your character, set your main skill and save (Ctrl+S).
-   *Traps:* trap skills are currently only in PoB2's `dev` branch. Download it as a ZIP and point Gear Check at it with the **PoB2 folder...** button.
-2. **Python 3.12+ (64-bit)** from python.org. Tick "Add python.exe to PATH".
-3. Download this repo (Code → Download ZIP), unzip it and double-click **`install.bat`**. It also puts a **Gear Check** shortcut with the logo on your desktop and in the Start menu; start Gear Check from there (or with `start_gearcheck.bat`). Moved the folder? Run `create_shortcut.bat` again.
-4. Set PoE2 to **Windowed** or **Windowed Fullscreen**, hover over an item and press **F7**.
+You only need **Path of Building 2** and the Gear Check zip. Everything Gear Check uses stays in its own folder.
+
+1. **Install Path of Building 2** from its [official releases](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases) and open it.
+   - Click **Import/Export Build**, import your character, then pick your main skill and **save** (Ctrl+S).
+   - In PoB2's **Configuration** tab, tick the campaign **quest rewards** you've done and set **Elemental Resistance penalty** to the act you're in. Otherwise your life, spirit and resistances won't match the game.
+   - Whenever your gear or passives change in game, import again and save. Gear Check picks up the new save by itself.
+2. **Download Gear Check:** on this GitHub page, click **Releases** (right-hand side), open the newest one, and under **Assets** download `GearCheck-vX.Y.zip`.
+3. **Unzip it** wherever you like (for example your Documents folder). You get a `GearCheck` folder.
+4. **Double-click `GearCheck.exe`** in that folder. It finds Path of Building 2 and your newest saved build by itself.
+   - If Windows says **"Windows protected your PC"**: click **More info**, then **Run anyway**. This shows for any program that isn't paid-for "signed"; it only appears the first time.
+   - If your antivirus complains, see *Antivirus* below.
+   - Want it on your taskbar? Right-click it while it's running and choose **Pin to taskbar**.
+5. In PoE2, use **Windowed** or **Windowed Fullscreen**, hover over an item and press **F7**. In the **Market**, click a listing's **Copy item** button instead.
+
+**Updating:** download the new zip, close Gear Check, and replace the old `GearCheck` folder with the new one, but copy your old `config.ini` and `equipped.json` into the new folder first (they hold your settings and the gear you marked as equipped).
+
+**Uninstalling:** close Gear Check and delete the `GearCheck` folder. That's all: it doesn't write anything anywhere else (no registry, no AppData, no shortcuts).
+
+**Antivirus:** Gear Check listens for your hotkey (F7) everywhere and presses Ctrl+C for you when you press it, which is also what some bad programs do, so an antivirus may flag it even though it isn't harmful. If that happens, allow `GearCheck.exe` in your antivirus, or ask whoever shared it with you.
+
+**Traps:** trap skills and trap weapons are only in PoB2's `dev` version for now. With the normal PoB2 release, a trap build shows "no damage skill". To use the dev version, download it as a ZIP from PoB2's GitHub and point Gear Check at it with the **PoB2 folder...** button.
+
+### Running from source (for developers)
+
+1. Install Path of Building 2 as above, and **Python 3.12+ (64-bit)** from python.org (tick "Add python.exe to PATH").
+2. Download this repo (Code → Download ZIP), unzip it and double-click **`install.bat`**. It also puts a **Gear Check** shortcut with the logo on your desktop and in the Start menu; start Gear Check from there (or with `start_gearcheck.bat`). Moved the folder? Run `create_shortcut.bat` again.
+3. Set PoE2 to **Windowed** or **Windowed Fullscreen**, hover over an item and press **F7**.
+
+### Making a release (building the exe)
+
+GitHub builds `GearCheck.exe` for you whenever you publish a Release (`.github/workflows/release.yml`, recipe in `gearcheck.spec`). Nothing is built on normal pushes.
+
+1. Merge the code you want to share into `main` (the release is built from the code it points at).
+2. On the repo's GitHub page, click **Releases** (right-hand side), then **Draft a new release**.
+3. Click **Choose a tag**, type a new version such as `v1.1`, and click **Create new tag: v1.1 on publish**. Leave **Target** on `main`.
+4. Give it a title (e.g. "Gear Check v1.1") and a few lines on what's new.
+5. Click **Publish release**.
+6. Open the **Actions** tab: "Build GearCheck.exe for a release" runs for about 3-5 minutes. When it has a green tick, `GearCheck-v1.1.zip` appears under the release's **Assets**. A red cross means the build failed: click it to see why; fix, then delete the release and its tag and publish again.
 
 ## Using it
 

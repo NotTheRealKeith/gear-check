@@ -8,11 +8,11 @@ CLAUDE.md
 __pycache__/
 *.pyc
 
-# Builds and packaged zips
+# Builds and packaged zips (GearCheck.exe is built by GitHub on each Release; gearcheck.spec IS committed)
 dist/
 build/
 *.zip
-*.spec
+*.exe
 
 # Editor / Claude Code local settings
 .vscode/

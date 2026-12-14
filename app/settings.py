@@ -1,19 +1,30 @@
 """Where Gear Check keeps its files, the log, and config.ini.
 
-Files next to gearcheck.py (all personal, all gitignored):
+Your files sit next to gearcheck.py, or next to GearCheck.exe in the shared exe (all personal, gitignored):
     config.ini      your settings (see Settings below)
     equipped.json   items you marked "I equipped it" (see saved_equips.py)
     gearcheck.log   errors, for fixing problems. The window never shows stack traces.
+Gear Check writes nowhere else, so deleting its folder removes it completely.
+
+Files that ship with Gear Check (the logo; the engine finds its own Lua files) come from BUNDLE: the gear-check
+folder when run from source, or the exe's _internal folder (PyInstaller's sys._MEIPASS) in the exe.
 
 Used by: nearly every other file in app/.
 """
 import configparser
 import os
+import sys
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the gear-check folder
+FROZEN = getattr(sys, "frozen", False)   # True inside GearCheck.exe (built by PyInstaller, gearcheck.spec)
+if FROZEN:
+    ROOT = os.path.dirname(os.path.abspath(sys.executable))   # the folder GearCheck.exe is in
+    BUNDLE = getattr(sys, "_MEIPASS", ROOT)
+else:
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the gear-check folder
+    BUNDLE = ROOT
 CONFIG_PATH = os.path.join(ROOT, "config.ini")
-ICON_PATH = os.path.join(ROOT, "assets", "gearcheck.ico")  # the logo (tools/make_icon.py draws it)
+ICON_PATH = os.path.join(BUNDLE, "assets", "gearcheck.ico")  # the logo (tools/make_icon.py draws it)
 LOG_PATH = os.path.join(ROOT, "gearcheck.log")
 EQUIPS_PATH = os.path.join(ROOT, "equipped.json")
 

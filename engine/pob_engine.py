@@ -15,6 +15,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # the engine folder; the Lua side gets it as GC_DIR
+# (In GearCheck.exe this is _internal/engine: gearcheck.spec bundles lua/ and pob_headless/ there.)
 LUA_MULTRET = -1
 
 
