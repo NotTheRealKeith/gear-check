@@ -148,3 +148,47 @@ def price_text(price):
     """'3 Exalted Orb' / '0.5 Divine Orb'."""
     amount, name = price
     return f"{fmt_num(amount)} {name}"
+
+
+# --- tidying PoB2's stat lines for the popup's Better / Worse columns ---
+
+# PoB2 lines the popup shows elsewhere or that only repeat another line:
+#   Total Life, Energy Shield      -> the Toughness tile's "Life -2  Energy Shield -366"
+#   Unreserved Spirit (two lines)  -> same as Total Spirit while nothing new is reserved
+#   Total Damage per Poison        -> the same change as Poison DPS
+REPEATED_LINES = {"Total Life", "Energy Shield", "Unreserved Spirit", "Total Damage per Poison"}
+RENAMED_LINES = {"Total Spirit": "Spirit"}
+SILLY_PCT = 200   # a % change this big means PoB2 started from almost nothing ("+4400% Spirit"): hide the %
+
+
+def split_stat_line(text):
+    """'-366 Energy Shield (-45.3%)' -> ('-366', 'Energy Shield', -45.3). The % is None when there's none;
+    returns None for lines that don't look like that."""
+    import re
+    m = re.match(r"^([+-]?[\d,.]+%?)\s+(.+?)(?:\s+\(([+-]?[\d,.]+)%\))?$", text)
+    if not m:
+        return None
+    pct = float(m.group(3).replace(",", "")) if m.group(3) else None
+    return m.group(1), m.group(2), pct
+
+
+def tidy_changes(changes):
+    """PoB2's stat lines, without repeats and silly %s, and with the "Max Hit" lines taken out.
+    Returns (changes, max_hits) where max_hits = [(damage type, % change), ...]."""
+    tidy, max_hits = [], []
+    for c in changes:
+        parts = split_stat_line(c["text"])
+        if not parts:
+            tidy.append(c)
+            continue
+        amount, name, pct = parts
+        if name.endswith(" Max Hit"):
+            if pct is not None:
+                max_hits.append((name[:-len(" Max Hit")], pct))
+            continue
+        if name in REPEATED_LINES:
+            continue
+        name = RENAMED_LINES.get(name, name)
+        text = f"{amount} {name}" + (f" ({pct:+.1f}%)" if pct is not None and abs(pct) < SILLY_PCT else "")
+        tidy.append(dict(c, text=text))
+    return tidy, max_hits

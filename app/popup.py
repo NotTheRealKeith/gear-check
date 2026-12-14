@@ -13,7 +13,9 @@ What it shows, top to bottom:
     the resistance box (gear only): per resistance, the change big in green / red, now → after, and a bar
         filling up to the cap (grey = kept, green = gained, red = lost); a total "toward the cap";
         a sentence only when something happens (reaches the cap, falls off it, drops); then warnings
-    the stat changes split into BETTER and WORSE columns, other slots it could go in,
+    "Biggest hit you survive": one row with the change per damage type (PoB2's "Max Hit" lines)
+    the stat changes split into BETTER and WORSE columns (repeats left out; "+ N more" opens the rest),
+    other slots it could go in,
     and the "I equipped it" / "Close" buttons
 
 Finished and Best case take about a second, so they're only worked out when you click their tab,
@@ -35,7 +37,7 @@ from app.game_copy import foreground_window, restore_foreground, make_no_activat
 from app.settings import log
 from app.wording import (TAB_NAMES, RUNE_TIER_NAMES, slot_name, skill_label, damage_amount, tough_text,
                          pct_or_none, signed_pct, pct_colour, fmt_num, res_penalty_text, res_callout,
-                         res_toward_cap, item_price, price_text)
+                         res_toward_cap, item_price, price_text, tidy_changes)
 
 CLOSE_DISTANCE = 260   # px the mouse may move away before the popup closes
 CLOSE_AFTER = 20       # seconds without a click before the popup closes
@@ -94,6 +96,7 @@ class ResultPopup:
         self.pos = (0, 0)           # top-left where it first opened
         self.opened = 0             # time it opened or a tab was last clicked
         self.last_slot = None       # best slot of the shown item, for "I equipped it"
+        self.show_all = False       # "+ N more" was clicked: show every stat change
 
     # --- opening and closing ---
 
@@ -113,6 +116,7 @@ class ResultPopup:
         self.close()
         self.checked_text = item_text
         self.tab_results = {"listed": r}
+        self.show_all = False
         self.game_window = foreground_window()
         p = tk.Toplevel(self.app.root)
         self.window = p
@@ -295,6 +299,7 @@ class ResultPopup:
             self._render_tiles(best)
             for o in best.get("otherSets", []):
                 self._render_other_set(o)
+            self._render_max_hits(best)
             if tab != "listed":
                 # What the earlier tabs said for the same slot, to show what crafting adds.
                 for earlier in ("listed", "finished") if tab == "best" else ("listed",):
@@ -478,10 +483,39 @@ class ResultPopup:
         if high > low:
             bar.create_rectangle(low, 0, high, height, fill=GREEN if after > now else RED, width=0)
 
+    def _render_max_hits(self, best):
+        """One row instead of five lines: how the biggest hit you can take changes, per damage type."""
+        _, max_hits = tidy_changes(best["changes"])
+        if not max_hits:
+            return
+        row = tk.Frame(self.body, bg=BG)
+        row.pack(anchor="w", pady=(3, 0))
+        tk.Label(row, text="Biggest hit you survive:", font=("Segoe UI", 8), bg=BG, fg=GREY).pack(side="left")
+        for kind, pct in max_hits:
+            kind = {"Lightning": "Light", "Physical": "Phys"}.get(kind, kind)
+            colour = GREEN if pct >= 0.5 else RED if pct <= -0.5 else GREY
+            arrow = "▲" if pct >= 0.5 else "▼" if pct <= -0.5 else ""
+            tk.Label(row, text=f"{kind} {arrow}{abs(pct):.0f}%", font=("Segoe UI", 8, "bold"), bg=BG,
+                     fg=colour).pack(side="left", padx=(4, 0))
+
+    def _show_all_changes(self):
+        """"+ N more" was clicked: draw the tab again with every stat change."""
+        if self.window is None:
+            return
+        self.show_all = True
+        self.opened = time.time()
+        r = self.tab_results.get(self.current_tab)
+        if r:
+            self.render_tab(r, self.current_tab)
+            self.place()
+
     def _render_changes(self, best, limit, label):
         """PoB2's stat changes in two columns: BETTER (green) and WORSE (red)."""
-        # Leave out the lines the tiles and the resistance row already show.
-        changes = [c for c in best["changes"] if not any(t in c["text"] for t in IN_TILES)]
+        # Leave out the lines the tiles, the resistance box and the max hit row already show.
+        changes, _ = tidy_changes(best["changes"])
+        changes = [c for c in changes if not any(t in c["text"] for t in IN_TILES)]
+        if self.show_all:
+            limit = len(changes)
         # Item rarity and movement speed aren't always in PoB2's list; add them if missing.
         text = " ".join(c["text"] for c in changes)
         if abs(best.get("rarityDiff", 0)) >= 1 and "Rarity" not in text:
@@ -510,9 +544,11 @@ class ResultPopup:
                     tk.Label(col, text=arrow + t, font=("Segoe UI", 9), bg=BG, fg=colour, justify="left",
                              wraplength=TILE_WRAP).pack(anchor="w")
                 if len(items) > limit:
-                    tk.Label(col, text=f"+ {len(items) - limit} more", font=("Segoe UI", 8), bg=BG,
-                             fg=GREY).pack(anchor="w")
-        for t in neutral[:3]:
+                    more = tk.Label(col, text=f"+ {len(items) - limit} more (show)", font=("Segoe UI", 8, "underline"),
+                                    bg=BG, fg=GREY, cursor="hand2")
+                    more.pack(anchor="w")
+                    more.bind("<Button-1>", lambda e: self._show_all_changes())
+        for t in neutral[:None if self.show_all else 3]:
             label("• " + t, 9, GREY)
 
     def _render_banner(self, r, tab, label):
