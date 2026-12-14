@@ -11,9 +11,25 @@ local dkjson  -- PoB2's JSON library; set by GC.init (useJson) once PoB2 is runn
 local function json(v) return dkjson.encode(v) end
 local function useJson(lib) dkjson = lib end
 
--- The damage number PoB2 shows: "Full DPS" when the build uses it, else the main skill's DPS.
+-- Does the current main skill show "Combined Total Damage" instead of DPS? PoB2 does that for
+-- skills where one use matters more than hits per second (e.g. Viper Strike: one hit, then a
+-- long poison). Their CombinedDPS is only the hit, so it would ignore the poison completely.
+-- PoB2 rebuilds mainEnv when onWeaponSet switches skill, so this is right inside it too.
+local function mainSkillShowsAverage()
+	local env = build and build.calcsTab and build.calcsTab.mainEnv
+	local skill = env and env.player and env.player.mainSkill
+	if not skill then return false end
+	if skill.skillData and skill.skillData.showAverage then return true end
+	local set = skill.activeEffect and skill.activeEffect.statSet
+	return (set and set.skillFlags and set.skillFlags.showAverage) or false
+end
+
+-- The damage number PoB2 shows: "Full DPS" when the build uses it, else the main skill's
+-- "Combined Total Damage" (hit + poison/bleed/ignite) for skills PoB2 shows that way,
+-- else the main skill's combined DPS.
 local function dpsOf(o)
 	if o.FullDPS and o.FullDPS > 0 then return o.FullDPS end
+	if o.CombinedAvg and o.CombinedAvg > 0 and mainSkillShowsAverage() then return o.CombinedAvg end
 	return o.CombinedDPS or o.TotalDPS or 0
 end
 
