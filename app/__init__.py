@@ -4,6 +4,7 @@ What each file does:
     main_window.py     the control panel and the "check an item" flow; ties everything together
     popup.py           the result popup: verdict, As listed / Finished / Best case tabs, rune chips
     inventory_view.py  the inventory screen on the right of the control panel
+    character_sheet.py your build's numbers (life, resistances, ...) laid out like PoE2's Character panel
     hotkey.py          the global hotkey (F7 by default) and "Change hotkey..."
     game_copy.py       copying the hovered item from the game, and giving keyboard focus back to it
     settings.py        config.ini and gearcheck.log

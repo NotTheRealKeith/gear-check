@@ -47,7 +47,7 @@ function GC.loadBuild(path)
 		name = build.buildName,
 		level = build.characterLevel,
 		skill = skill and skill.activeEffect and skill.activeEffect.grantedEffect and skill.activeEffect.grantedEffect.name or "?",
-		dps = out.FullDPS and out.FullDPS > 0 and out.FullDPS or out.CombinedDPS or out.TotalDPS or 0,
+		dps = GC.lib.helpers.dpsOf(out),  -- the same damage number every check uses
 		life = out.Life, es = out.EnergyShield, ehp = out.TotalEHP,
 	})
 end

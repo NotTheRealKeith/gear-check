@@ -1,6 +1,6 @@
 """The control panel, and the flow of checking an item. This is where everything is tied together.
 
-The window (left: status, build, skill pickers, buttons; right: the inventory screen) and what happens
+The window (left: status, build, skill pickers, buttons, character sheet; right: the inventory screen) and what happens
 when you press the hotkey:
 
     hotkey.py puts "check" in the queue -> pump() -> check_from_game()
@@ -25,11 +25,12 @@ from app.colours import BG, BG2, FG, GREEN, RED, YELLOW, GREY, BUTTON_ACTIVE, FA
 from app.find_pob import is_pob2_dir, find_pob2_dir, find_builds_dir, newest_build
 from app.game_copy import copy_hovered_item, read_clipboard
 from app.hotkey import Hotkey, hotkey_problem, MISSING as KEYBOARD_MISSING
+from app.character_sheet import CharacterSheet
 from app.inventory_view import InventoryView
 from app.popup import ResultPopup
 from app.saved_equips import SavedEquips, marked_text
 from app.settings import Settings, log
-from app.wording import SET_NUMERALS, TAB_NAMES, slot_name, fmt_num
+from app.wording import SET_NUMERALS, TAB_NAMES, slot_name
 
 
 def panel_button(parent, text, command, pady=3):
@@ -97,6 +98,9 @@ class GearCheckApp:
         self.hotkey_btn = panel_button(hrow, "Change hotkey...", self.change_hotkey, pady=1)
         self.hotkey_btn.pack(side="left", padx=(8, 0))
         self.show_hotkey()
+        # Your build's numbers, laid out like PoE2's Character panel; filled by show_build_info().
+        self.sheet = CharacterSheet(f)
+        self.sheet.pack(anchor="w", fill="x", pady=(12, 0))
 
     def set_status(self, text, colour=GREY):
         """The line under the title: what Gear Check is doing, or what went wrong."""
@@ -106,14 +110,16 @@ class GearCheckApp:
         self.hotkey_label.config(text=f"In game: hover an item and press {self.hotkey_combo.upper()}", fg=GREY)
 
     def show_build_info(self, info):
-        """The build summary in the panel, and the inventory screen."""
-        txt = (f"Build: {os.path.basename(self.build_path)}\n"
-               f"Main skill: {info.get('skill', '?')}\n"
-               f"DPS {fmt_num(info.get('dps'))}   Life {fmt_num(info.get('life'))}   "
-               f"ES {fmt_num(info.get('es'))}   EHP {fmt_num(info.get('ehp'))}")
+        """The build name, the character sheet and the inventory screen."""
+        txt = f"Build: {os.path.basename(self.build_path)}"   # the numbers are in the character sheet
         if self.equipped_note:
             txt += "\n" + self.equipped_note
         self.build_label.config(text=txt)
+        try:
+            self.sheet.show(self.engine.summary())
+        except Exception:
+            log(traceback.format_exc())
+            self.sheet.show(None)
         self.refresh_gear()
 
     def refresh_gear(self):

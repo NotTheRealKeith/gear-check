@@ -4,7 +4,8 @@
 --   GC.equipLast(slot)              put the last checked item into a slot (in memory only: PoB2's
 --                                   build file is never changed), so later checks compare against it
 --   GC.equipText(slot, itemText)    the same for a saved "I equipped it" mark, at start-up
---   GC.summary()                    DPS, life, ES and EHP for the control panel
+--   GC.summary()                    your character sheet: attributes, life/ES/mana/spirit, defences,
+--                                   resistances, recovery, damage (DPS, life, ES and EHP as before)
 --
 -- Uses: helpers.lua, skills.lua, compare.lua.
 
@@ -29,10 +30,41 @@ function GC.equipLast(slotName)
 	return json({ ok = true, item = item.name, slot = slot.label or slotName, text = GC.lastText })
 end
 
--- The build's DPS, life, energy shield and toughness, for the control panel.
+-- Your character sheet, laid out by the control panel like PoE2's own (app/character_sheet.py).
+-- Every number is PoB2's, for the main skill on the main weapon set.
+local RESISTS = { "Fire", "Cold", "Lightning", "Chaos" }
 function GC.summary()
-	local out = build.calcsTab.mainOutput
-	return json({ dps = dpsOf(out), life = out.Life, es = out.EnergyShield, ehp = out.TotalEHP })
+	local o = build.calcsTab.mainOutput
+	local spec = build.spec
+	local resists = {}
+	for _, name in ipairs(RESISTS) do
+		table.insert(resists, { name = name, value = o[name .. "Resist"] or 0,
+			total = o[name .. "ResistTotal"] or o[name .. "Resist"] or 0, cap = o[name .. "ResistMax"] or 75 })
+	end
+	local skill = build.calcsTab.mainEnv.player.mainSkill
+	return json({
+		-- kept for older callers
+		dps = dpsOf(o), life = o.Life, es = o.EnergyShield, ehp = o.TotalEHP,
+		-- header
+		name = build.buildName, level = build.characterLevel,
+		class = spec and spec.curClassName, ascendancy = spec and spec.curAscendClassName,
+		str = o.Str, dex = o.Dex, int = o.Int,
+		-- the four big numbers
+		mana = o.Mana, spirit = o.Spirit, spiritReserved = o.SpiritReserved,
+		-- defences
+		armour = o.Armour, physReduction = o.PhysicalDamageReduction,
+		evasion = o.Evasion, evade = o.EvadeChance, block = o.EffectiveBlockChance or o.BlockChance,
+		spellBlock = o.EffectiveSpellBlockChance or o.SpellBlockChance,
+		resists = resists,
+		resPenalty = tonumber(build.configTab.input.resistancePenalty),
+		-- recovery and the rest
+		lifeRegen = o.LifeRegenRecovery, esRecharge = o.EnergyShieldRecharge, esDelay = o.EnergyShieldRechargeDelay,
+		manaRegen = o.ManaRegenRecovery, manaCost = o.ManaCost, moveSpeed = ((o.EffectiveMovementSpeedMod or 1) - 1) * 100,
+		-- damage
+		skill = skill and skill.activeEffect and skill.activeEffect.grantedEffect and skill.activeEffect.grantedEffect.name,
+		perUse = H.mainSkillShowsAverage(), hitDamage = o.AverageDamage, poisonDps = o.TotalPoisonDPS,
+		speed = o.Speed, critChance = o.CritChance, hitChance = o.HitChance or (o.MainHand and o.MainHand.HitChance),
+	})
 end
 
 -- Re-apply an item you told Gear Check you equipped (saved between sessions).
