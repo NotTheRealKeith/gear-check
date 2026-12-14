@@ -7,6 +7,9 @@ from app.colours import GREEN, RED, FG
 
 SET_NUMERALS = {1: "I", 2: "II", 3: "III"}  # weapon sets are numbered I and II in game
 TAB_NAMES = {"listed": "As listed", "finished": "Finished", "best": "Best case"}
+# PoB2's "Elemental Resistance penalty" setting (Configuration tab), as PoB2 names it.
+RES_PENALTY_NAMES = {0: "Act 1", -10: "Act 2", -20: "Act 3", -30: "Act 4", -40: "Act 5", -50: "Act 6",
+                     -60: "Endgame"}
 RUNE_TIER_NAMES = {"lesser": "Lesser", "normal": "Normal", "greater": "Greater", "perfect": "Perfect"}
 
 
@@ -82,3 +85,31 @@ def pct_colour(v, threshold):
     if v <= -threshold:
         return RED
     return FG
+
+
+def res_penalty_text(penalty):
+    """'PoB2 penalty: Endgame (-60%)'. PoB2's default, when the build doesn't set it, is Endgame."""
+    penalty = -60 if penalty is None else int(penalty)
+    return f"PoB2 penalty: {RES_PENALTY_NAMES.get(penalty, 'custom')} ({penalty}%)"
+
+
+def res_callout(r):
+    """One plain sentence about an elemental resistance that changes, and whether it's good news:
+    (text, "good" / "bad" / "warn" / "info"), or None when it doesn't change. Chaos isn't pushed."""
+    name, now, after, cap = r["name"], r["now"], r["after"], r["cap"]
+    spare_now, spare_after = r["nowTotal"] - cap, r["afterTotal"] - cap
+    if name == "Chaos":
+        return None
+    if now < cap <= after:
+        return f"✓ {name} resistance reaches the {cap}% cap", "good"
+    if after < cap <= now:
+        return f"⚠ {name} resistance falls off the cap ({now}% → {after}%, {cap - after}% short)", "bad"
+    if after < now:
+        return f"⚠ {name} resistance drops to {after}% (was {now}%), {cap - after}% short of the cap", "warn"
+    if after > now:
+        return f"▲ {name} resistance {after - now:+d}%, {cap - after}% short of the cap now", "good"
+    if after >= cap and spare_after != spare_now:
+        if spare_after < spare_now:
+            return f"{name} stays capped, spare over the cap {spare_now}% → {max(spare_after, 0)}%", "info"
+        return f"{name} stays capped, spare over the cap {max(spare_now, 0)}% → {spare_after}%", "info"
+    return None

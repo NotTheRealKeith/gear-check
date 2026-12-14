@@ -13,7 +13,8 @@
 --   { ok, item, rarity, results = { one per slot, best first:
 --       slot, slotName, weaponSet, kind ("gear"/"weapon"/"flask"/"charm"), replacing, verdict, score,
 --       dpsPct, ehpPct, dps, dpsBefore, lifeDiff, esDiff, moveDiff, rarityDiff,
---       problems (warnings), changes (PoB2's stat lines), skill, otherSets, note } }
+--       problems (warnings; resDrops = the resistance ones), resists (each resistance before/after/cap),
+--       changes (PoB2's stat lines), skill, otherSets, note } }
 --   or { ok = false, error = "plain-language reason" }
 --
 -- Uses: helpers.lua, skills.lua, flasks.lua. Used by: finished.lua, best_case.lua, gear.lua.
@@ -52,16 +53,32 @@ local function newProblems(base, new)
 			table.insert(probs, string.format("Not enough %s (%d needed, you'd have %d)", a[2], req, have))
 		end
 	end
+	local resDrops = {}  -- the resistance ones; the popup shows them in its resistance row instead
 	for _, r in ipairs(resists) do
 		local b, n = base[r[1]] or 0, new[r[1]] or 0
 		if n < b - 0.5 and r[1] ~= "ChaosResist" then
 			local cap = new[r[1] .. "Max"] or 75
 			if n < cap then
-				table.insert(probs, string.format("%s resistance drops to %d%% (was %d%%)", r[2], n, b))
+				local text = string.format("%s resistance drops to %d%% (was %d%%)", r[2], n, b)
+				table.insert(probs, text)
+				table.insert(resDrops, text)
 			end
 		end
 	end
-	return probs
+	return probs, resDrops
+end
+
+-- Each resistance before and after the swap, for the popup's resistance row:
+--   now / after   what counts in game (capped), total = before the cap (the part over the cap is spare),
+--   cap           the most it can be (75% unless something raises it)
+local function resistRow(base, new)
+	local row = {}
+	for _, r in ipairs(resists) do
+		table.insert(row, { name = r[2], now = base[r[1]] or 0, after = new[r[1]] or 0,
+			nowTotal = base[r[1] .. "Total"] or base[r[1]] or 0, afterTotal = new[r[1] .. "Total"] or new[r[1]] or 0,
+			cap = new[r[1] .. "Max"] or 75 })
+	end
+	return row
 end
 
 -- Charm slots past what your belt allows don't count in PoB2's maths.
@@ -101,7 +118,7 @@ local function compareInSlot(item, slotName, slot, calcFunc, base)
 	local output = calcFunc({ repSlotName = slotName, repItem = item }, true)
 	local dpsP = pct(dpsOf(output), dpsOf(base))
 	local ehpP = pct(output.TotalEHP or 0, base.TotalEHP or 0)
-	local problems = newProblems(base, output)
+	local problems, resDrops = newProblems(base, output)
 	local levelReq = item.requirements and item.requirements.level or 0
 	if levelReq > (build.characterLevel or 100) then
 		table.insert(problems, 1, string.format("Needs level %d (you're level %d)", levelReq, build.characterLevel))
@@ -130,6 +147,9 @@ local function compareInSlot(item, slotName, slot, calcFunc, base)
 		moveDiff = ((output.EffectiveMovementSpeedMod or 1) - (base.EffectiveMovementSpeedMod or 1)) * 100,
 		rarityDiff = ((output.EffectiveLootRarityMod or 1) - (base.EffectiveLootRarityMod or 1)) * 100,
 		problems = problems,
+		resDrops = resDrops,
+		resists = (item.base.flask or item.base.charm) and nil or resistRow(base, output),
+		resPenalty = tonumber(build.configTab.input.resistancePenalty),  -- PoB2 Configuration tab; nil = its default
 		changes = changes,
 	}
 end

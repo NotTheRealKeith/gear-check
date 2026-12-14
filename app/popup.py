@@ -8,7 +8,9 @@ What it shows, top to bottom:
     a coloured banner saying what Finished / Best case assume, with the rune chips
     the verdict (STRONGER / WEAKER ...)
     two big tiles: DAMAGE and TOUGHNESS, green when clearly better, red when clearly worse,
-        with the % and the actual amount; then the other weapon sets' skills, and warnings
+        with the % and the actual amount; then the other weapon sets' skills
+    the resistance row (gear only): each resistance now → after against the cap, and one line per
+        elemental resistance that changes (reaches the cap, falls off it, ...); then warnings
     the stat changes split into BETTER and WORSE columns, other slots it could go in,
     and the "I equipped it" / "Close" buttons
 
@@ -30,7 +32,7 @@ from app.colours import (BG, BG2, FG, GREEN, RED, YELLOW, GREY, DIVIDER, FAINT, 
 from app.game_copy import foreground_window, restore_foreground, make_no_activate
 from app.settings import log
 from app.wording import (TAB_NAMES, RUNE_TIER_NAMES, slot_name, skill_label, damage_amount, tough_text,
-                         pct_or_none, signed_pct, pct_colour, fmt_num)
+                         pct_or_none, signed_pct, pct_colour, fmt_num, res_penalty_text, res_callout)
 
 CLOSE_DISTANCE = 260   # px the mouse may move away before the popup closes
 CLOSE_AFTER = 20       # seconds without a click before the popup closes
@@ -41,8 +43,9 @@ TILE_WRAP = 170        # text width inside a Damage / Toughness tile and a Bette
 DAMAGE_STEP = 1        # % damage
 TOUGH_STEP = 3         # % toughness
 
-# PoB2 stat lines that repeat what the Damage / Toughness tiles show; left out of Better / Worse.
-IN_TILES = ("Combined Total Damage", "Combined DPS", "Full DPS", "Effective Hit Pool")
+# PoB2 stat lines that repeat what the Damage / Toughness tiles or the resistance row show;
+# left out of Better / Worse.
+IN_TILES = ("Combined Total Damage", "Combined DPS", "Full DPS", "Effective Hit Pool", "Resistance")
 
 
 def change_look(pct, step):
@@ -292,8 +295,11 @@ class ResultPopup:
                     if o:
                         label(f"{TAB_NAMES[earlier]} it was: damage {pct_or_none(o['dpsPct'])}, "
                               f"toughness {tough_text(o)}", 9, GREY)
+        if best.get("resists"):
+            self._render_resists(best, label)
         for prob in best["problems"]:
-            label("⚠ " + prob, 10, YELLOW, pady=(2, 0))
+            if prob not in (best.get("resDrops") or []):   # those are in the resistance row
+                label("⚠ " + prob, 10, YELLOW, pady=(2, 0))
         if best.get("note"):
             label("ⓘ " + best["note"], 9, GREY)
         if tab == "finished":
@@ -357,9 +363,52 @@ class ResultPopup:
                  fg=colour).pack(side="left")
         tk.Label(row, text="   " + damage_amount(o), font=("Segoe UI", 9), bg=BG, fg=colour).pack(side="left")
 
+    def _render_resists(self, best, label):
+        """RESISTANCES: one cell per resistance, now → after, coloured against the cap
+        (green capped, yellow below, red negative; chaos is only green when capped),
+        then a plain sentence for each elemental resistance that changes."""
+        box = tk.Frame(self.body, bg=BG2, padx=8, pady=5)
+        box.pack(fill="x", pady=(6, 2))
+        head = tk.Frame(box, bg=BG2)
+        head.pack(fill="x")
+        tk.Label(head, text="RESISTANCES", font=("Segoe UI", 8, "bold"), bg=BG2, fg=GREY).pack(side="left")
+        tk.Label(head, text=f"cap {best['resists'][0]['cap']}%  ·  {res_penalty_text(best.get('resPenalty'))}",
+                 font=("Segoe UI", 8), bg=BG2, fg=FAINT).pack(side="right")
+        cells = tk.Frame(box, bg=BG2)
+        cells.pack(fill="x", pady=(2, 0))
+        for i, r in enumerate(best["resists"]):
+            cells.columnconfigure(i, weight=1, uniform="res")
+            cell = tk.Frame(cells, bg=BG2)
+            cell.grid(row=0, column=i, sticky="w")
+            after, now, cap = r["after"], r["now"], r["cap"]
+            if after >= cap:
+                colour = GREEN
+            elif r["name"] == "Chaos":
+                colour = FG
+            else:
+                colour = YELLOW if after >= 0 else RED
+            diff = after - now
+            if diff:
+                change, change_colour = ("▲ " if diff > 0 else "▼ ") + f"{diff:+d}", GREEN if diff > 0 else RED
+            else:
+                change, change_colour = "no change", GREY
+            if after >= cap and r["afterTotal"] > cap:
+                change += f"  ({r['afterTotal'] - cap} spare)"
+            value = f"{now} → {after}" if diff else f"{after}"
+            tk.Label(cell, text=r["name"], font=("Segoe UI", 8), bg=BG2, fg=GREY).pack(anchor="w")
+            tk.Label(cell, text=value + "%", font=("Segoe UI", 11, "bold"), bg=BG2, fg=colour).pack(anchor="w")
+            tk.Label(cell, text=change, font=("Segoe UI", 8, "bold" if diff else "normal"), bg=BG2,
+                     fg=change_colour).pack(anchor="w")
+        colours = {"good": GREEN, "bad": RED, "warn": YELLOW, "info": GREY}
+        for r in best["resists"]:
+            said = res_callout(r)
+            if said:
+                tk.Label(box, text=said[0], font=("Segoe UI", 9, "bold" if said[1] != "info" else "normal"),
+                         bg=BG2, fg=colours[said[1]], justify="left", wraplength=WRAP - 20).pack(anchor="w")
+
     def _render_changes(self, best, limit, label):
         """PoB2's stat changes in two columns: BETTER (green) and WORSE (red)."""
-        # Leave out the lines the Damage / Toughness tiles already show.
+        # Leave out the lines the tiles and the resistance row already show.
         changes = [c for c in best["changes"] if not any(t in c["text"] for t in IN_TILES)]
         # Item rarity and movement speed aren't always in PoB2's list; add them if missing.
         text = " ".join(c["text"] for c in changes)
