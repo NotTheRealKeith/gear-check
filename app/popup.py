@@ -25,7 +25,7 @@ The popup never takes keyboard focus from the game (game_copy.make_no_activate),
 mouse moves about 260 px away or after 20 s without a click, and its buttons are labels (see
 popup_button for why).
 
-Talks to: main_window.py (GearCheckApp: engine, settings, equipped_it, mark_inventory).
+Talks to: main_window.py (GearCheckApp: engine, settings, equipped_it, mark_inventory, find_on_trade, price_it).
 """
 import time
 import tkinter as tk
@@ -33,6 +33,7 @@ import traceback
 
 from app.colours import (BG, BG2, FG, GREEN, RED, YELLOW, GREY, DIVIDER, FAINT, GOOD_BG, BAD_BG, TAB_LOOK,
                          RES_COLOURS, BAR_TRACK, BAR_KEPT, verdict_colour)
+from app.clipboard_watch import looks_like_item
 from app.game_copy import foreground_window, restore_foreground, make_no_activate
 from app.settings import log
 from app.wording import (TAB_NAMES, RUNE_TIER_NAMES, slot_name, skill_label, damage_amount, tough_text,
@@ -153,6 +154,15 @@ class ResultPopup:
             # Always the item as listed: that's the one you actually picked up.
             popup_button(row, f"I equipped it ({slot_name(best)})", self.app.equipped_it).pack(side="left",
                                                                                                padx=(0, 6))
+            if best.get("kind") in ("gear", "weapon"):
+                popup_button(row, "Find on trade", self.find_on_trade).pack(side="left", padx=(0, 6))
+            popup_button(row, "Price it", self.price_it).pack(side="left", padx=(0, 6))
+            popup_button(row, "Close", self.close).pack(side="left")
+        elif looks_like_item(item_text):
+            # Currency, runes, jewels … can't be compared with your gear, but they can be priced.
+            row = tk.Frame(f, bg=BG)
+            row.pack(anchor="w", pady=(8, 0))
+            popup_button(row, "Price it", self.price_it).pack(side="left", padx=(0, 6))
             popup_button(row, "Close", self.close).pack(side="left")
         tk.Label(f, text="Closes when you move the mouse away", font=("Segoe UI", 8), bg=BG,
                  fg=FAINT).pack(anchor="w", pady=(6, 0))
@@ -168,6 +178,18 @@ class ResultPopup:
         self.opened = time.time()
         p.after(1000, lambda: self._auto_close(p))
         p.after(300, lambda: self._watch_mouse(p))
+
+    def price_it(self):
+        """What you could sell it for, in the Price window."""
+        text = self.checked_text
+        self.close()
+        self.app.price_it(text)
+
+    def find_on_trade(self):
+        """Similar instant-buyout listings, scored on your build, in the Market window."""
+        text = self.checked_text
+        self.close()
+        self.app.find_on_trade(text)
 
     def place(self):
         """Keep the popup's top-left where it first opened, but on screen whatever its new size."""

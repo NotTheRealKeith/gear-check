@@ -1,0 +1,386 @@
+{
+ "id": "ex123",
+ "result": {
+  "offer1": {
+   "id": "offer1",
+   "listing": {
+    "indexed": "2026-12-23T13:51:27+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 1
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer2": {
+   "id": "offer2",
+   "listing": {
+    "indexed": "2026-12-23T11:18:48+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 1
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer3": {
+   "id": "offer3",
+   "listing": {
+    "indexed": "2026-12-23T13:44:16+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 1
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer4": {
+   "id": "offer4",
+   "listing": {
+    "indexed": "2026-12-23T14:05:21+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 1
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer5": {
+   "id": "offer5",
+   "listing": {
+    "indexed": "2026-12-23T13:41:37+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 1
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 2
+      }
+     }
+    ]
+   }
+  },
+  "offer6": {
+   "id": "offer6",
+   "listing": {
+    "indexed": "2026-12-22T15:55:46+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 1
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer7": {
+   "id": "offer7",
+   "listing": {
+    "indexed": "2026-12-23T12:57:12+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 1
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 2
+      }
+     }
+    ]
+   }
+  },
+  "offer8": {
+   "id": "offer8",
+   "listing": {
+    "indexed": "2026-12-20T17:52:29+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 2
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer9": {
+   "id": "offer9",
+   "listing": {
+    "indexed": "2026-12-23T13:59:27+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 3
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer10": {
+   "id": "offer10",
+   "listing": {
+    "indexed": "2026-12-23T06:52:02+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 8
+      }
+     }
+    ]
+   }
+  },
+  "offer11": {
+   "id": "offer11",
+   "listing": {
+    "indexed": "2026-12-15T20:09:11+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer12": {
+   "id": "offer12",
+   "listing": {
+    "indexed": "2026-12-23T14:02:57+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 2
+      }
+     }
+    ]
+   }
+  },
+  "offer13": {
+   "id": "offer13",
+   "listing": {
+    "indexed": "2026-12-23T14:04:15+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 2
+      }
+     }
+    ]
+   }
+  },
+  "offer14": {
+   "id": "offer14",
+   "listing": {
+    "indexed": "2026-12-23T13:51:55+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 7
+      }
+     }
+    ]
+   }
+  },
+  "offer15": {
+   "id": "offer15",
+   "listing": {
+    "indexed": "2026-12-22T15:12:21+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 2
+      }
+     }
+    ]
+   }
+  },
+  "offer16": {
+   "id": "offer16",
+   "listing": {
+    "indexed": "2026-12-23T13:53:26+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 4
+      }
+     }
+    ]
+   }
+  },
+  "offer17": {
+   "id": "offer17",
+   "listing": {
+    "indexed": "2026-12-23T13:54:05+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer18": {
+   "id": "offer18",
+   "listing": {
+    "indexed": "2026-12-23T11:31:24+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 11
+      }
+     }
+    ]
+   }
+  },
+  "offer19": {
+   "id": "offer19",
+   "listing": {
+    "indexed": "2026-12-23T12:50:04+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 1
+      }
+     }
+    ]
+   }
+  },
+  "offer20": {
+   "id": "offer20",
+   "listing": {
+    "indexed": "2026-12-22T11:25:14+00:00",
+    "offers": [
+     {
+      "exchange": {
+       "currency": "exalted",
+       "amount": 5
+      },
+      "item": {
+       "currency": "greater-iron-rune",
+       "amount": 1,
+       "stock": 8
+      }
+     }
+    ]
+   }
+  }
+ },
+ "total": 124
+}

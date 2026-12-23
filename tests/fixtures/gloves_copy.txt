@@ -1,0 +1,25 @@
+Item Class: Gloves
+Rarity: Rare
+Behemoth Hand
+Destroyer Mitts
+--------
+Quality: +20% (augmented)
+Armour: 248 (augmented)
+--------
+Requires: Level 61, 54 Str
+--------
+Sockets: S 
+--------
+Item Level: 80
+--------
++2% to Maximum Fire Resistance (rune)
+--------
+35% increased Armour
++37 to maximum Life
++133 to maximum Life
++187 to Accuracy Rating (fractured)
++2 to Level of all Melee Skills
++39% to Cold Resistance (fractured)
++23 to Dexterity (fractured)
+--------
+Fractured Item

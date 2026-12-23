@@ -8,6 +8,14 @@ What each file does:
     hotkey.py          the global hotkey (F7 by default) and "Change hotkey..."
     game_copy.py       copying the hovered item from the game, and giving keyboard focus back to it
     clipboard_watch.py noticing items you copy yourself (the Market's "Copy item" button), to check them
+    market.py          "Find on trade": similar instant-buyout listings, scored on your build
+    market_view.py     the Market window that shows them, best value highlighted
+    pricing.py         "Price it": what an item would sell for (market value, not your build)
+    price_query.py     the search for comparable items (key mods, tiers, flags)
+    price_view.py      the Price window
+    trade_api.py       talking to the trade site and poe.ninja (rate limits, cache, plain-language errors)
+    trade_query.py     a copied item -> a trade search
+    trade_listing.py   a trade listing -> item text for PoB2, and its price
     settings.py        config.ini and gearcheck.log
     saved_equips.py    equipped.json: items you told Gear Check you put on ("I equipped it")
     find_pob.py        finding Path of Building 2 and your newest build on this PC

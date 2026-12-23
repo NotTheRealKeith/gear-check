@@ -13,9 +13,11 @@
 --   { ok, item, rarity, results = { one per slot, best first:
 --       slot, slotName, weaponSet, kind ("gear"/"weapon"/"flask"/"charm"), replacing, verdict, score,
 --       dpsPct, ehpPct, dps, dpsBefore, lifeDiff, esDiff, moveDiff, rarityDiff,
---       problems (warnings; resDrops = the resistance ones), resists (each resistance before/after/cap),
+--       problems (warnings; resDrops = the resistance ones; reqShort/levelShort = requirements you'd miss), resists (each resistance before/after/cap),
 --       changes (PoB2's stat lines), skill, otherSets, note } }
 --   or { ok = false, error = "plain-language reason" }
+--
+-- GC.score(itemText) is the quick version for the Market list (see below).
 --
 -- Uses: helpers.lua, skills.lua, flasks.lua. Used by: finished.lua, best_case.lua, gear.lua.
 
@@ -43,14 +45,17 @@ end
 local resists = { { "FireResist", "Fire" }, { "ColdResist", "Cold" }, { "LightningResist", "Lightning" }, { "ChaosResist", "Chaos" } }
 
 -- Problems the swap would create that you didn't already have.
+-- Also returns resDrops (the resistance warnings) and reqShort ({ attr = "Str", need, have } for each
+-- attribute you'd be short of; PoB2's requirement maths, so e.g. Giant's Blood is counted).
 local function newProblems(base, new)
-	local probs = {}
+	local probs, reqShort = {}, {}
 	for _, a in ipairs({ { "Str", "Strength" }, { "Dex", "Dexterity" }, { "Int", "Intelligence" } }) do
 		local req = new["Req" .. a[1]] or 0
 		local have = new[a[1]] or 0
 		local baseReq, baseHave = base["Req" .. a[1]] or 0, base[a[1]] or 0
 		if req > have and not (baseReq > baseHave) then
 			table.insert(probs, string.format("Not enough %s (%d needed, you'd have %d)", a[2], req, have))
+			table.insert(reqShort, { attr = a[1], need = req, have = have })
 		end
 	end
 	local resDrops = {}  -- the resistance ones; the popup shows them in its resistance row instead
@@ -65,7 +70,7 @@ local function newProblems(base, new)
 			end
 		end
 	end
-	return probs, resDrops
+	return probs, resDrops, reqShort
 end
 
 -- Each resistance before and after the swap, for the popup's resistance row:
@@ -112,13 +117,14 @@ local function statChanges(base, output)
 end
 
 -- Compare `item` in one slot, with the calculator `calcFunc` and the current build output `base`.
-local function compareInSlot(item, slotName, slot, calcFunc, base)
+-- `quick` skips PoB2's stat lines (the Market list scores many items and doesn't show them).
+local function compareInSlot(item, slotName, slot, calcFunc, base, quick)
 	local itemsTab = build.itemsTab
 	local cur = itemsTab.items[slot.selItemId]
 	local output = calcFunc({ repSlotName = slotName, repItem = item }, true)
 	local dpsP = pct(dpsOf(output), dpsOf(base))
 	local ehpP = pct(output.TotalEHP or 0, base.TotalEHP or 0)
-	local problems, resDrops = newProblems(base, output)
+	local problems, resDrops, reqShort = newProblems(base, output)
 	local levelReq = item.requirements and item.requirements.level or 0
 	if levelReq > (build.characterLevel or 100) then
 		table.insert(problems, 1, string.format("Needs level %d (you're level %d)", levelReq, build.characterLevel))
@@ -131,7 +137,9 @@ local function compareInSlot(item, slotName, slot, calcFunc, base)
 		v, score = verdict(dpsP, ehpP, problems)
 	end
 	local changes = own or {}
-	for _, c in ipairs(statChanges(base, output)) do table.insert(changes, c) end
+	if not quick then
+		for _, c in ipairs(statChanges(base, output)) do table.insert(changes, c) end
+	end
 	return {
 		slot = slot.label or slotName,
 		slotName = slotName,
@@ -148,6 +156,8 @@ local function compareInSlot(item, slotName, slot, calcFunc, base)
 		rarityDiff = ((output.EffectiveLootRarityMod or 1) - (base.EffectiveLootRarityMod or 1)) * 100,
 		problems = problems,
 		resDrops = resDrops,
+		reqShort = reqShort,
+		levelShort = levelReq > (build.characterLevel or 100) and levelReq or nil,
 		resists = (item.base.flask or item.base.charm) and nil or resistRow(base, output),
 		resPenalty = tonumber(build.configTab.input.resistancePenalty),  -- PoB2 Configuration tab; nil = its default
 		changes = changes,
@@ -165,7 +175,8 @@ end
 local NOT_READABLE = "Couldn't read that item. Hover it in game and copy it with Ctrl+C."
 
 -- Compare an item against every slot it fits. Returns a result table (see GC.compare).
-local function compareItem(item)
+-- `quick` (the Market list): no PoB2 stat lines, and gear isn't measured on the other weapon sets.
+local function compareItem(item, quick)
 	local itemsTab = build.itemsTab
 	itemsTab:UpdateSockets()
 
@@ -189,7 +200,7 @@ local function compareItem(item)
 		local mainSkill = skillName(build.skillsTab.socketGroupList[build.mainSocketGroup])
 		local gearResults = {}
 		for _, slotName in ipairs(gearSlots) do
-			local r = compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base)
+			local r = compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base, quick)
 			r.skill = mainSkill
 			r.skillSet = build.calcsTab.mainEnv.weaponSet
 			table.insert(results, r)
@@ -200,7 +211,7 @@ local function compareItem(item)
 		local mainSet = build.calcsTab.mainEnv.weaponSet
 		for set = 1, weaponSetCount() do
 			local group = skillGroupForSet(set)
-			if #gearResults > 0 and set ~= mainSet and group and group ~= build.mainSocketGroup then
+			if #gearResults > 0 and not quick and set ~= mainSet and group and group ~= build.mainSocketGroup then
 				onWeaponSet(set, function(skill)
 					local cf, b = build.calcsTab:GetMiscCalculator()
 					for _, r in ipairs(gearResults) do
@@ -237,7 +248,7 @@ local function compareItem(item)
 			local done = onWeaponSet(set, function(skill)
 				local calcFunc, base = build.calcsTab:GetMiscCalculator()
 				for _, slotName in ipairs(setSlots[set]) do
-					local r = compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base)
+					local r = compareInSlot(item, slotName, itemsTab.slots[slotName], calcFunc, base, quick)
 					r.skill = skill
 					-- Trap skills need a trap weapon in the game. PoB2 doesn't enforce that yet,
 					-- so it would happily throw traps with a dagger.
@@ -276,6 +287,37 @@ function GC.compare(itemText)
 		GC.lastItem, GC.lastText = item, text
 	end
 	return json(r)
+end
+
+-- GC.score(itemText): a quick compare for the Market list (app/market.py). Same verdict maths, but
+-- no stat lines, no other weapon sets, and it doesn't become the "last checked item", so
+-- "I equipped it" still means the item you checked yourself. Result: { ok, item, best = the best
+-- slot's result (as in GC.compare) } or { ok = false, error }. `best` is the result in its "home" slot:
+--   1. `slotName` (e.g. "Weapon 1") if given and the item fits there: listings are compared where your
+--      own item goes,
+--   2. else the slot you're already wearing it in (copying your own gear to find something like it),
+--   3. else, for weapons, your main weapon set (not a barely used set where anything looks great),
+--   4. else the best slot.
+local function homeResult(r, slotName)
+	for _, res in ipairs(r.results) do
+		if slotName and slotName ~= "" and res.slotName == slotName then return res end
+	end
+	for _, res in ipairs(r.results) do
+		if res.replacing == r.item then return res end
+	end
+	local mainSet = build.calcsTab.mainEnv.weaponSet
+	for _, res in ipairs(r.results) do
+		if res.weaponSet and res.weaponSet == mainSet then return res end
+	end
+	return r.results[1]
+end
+
+function GC.score(itemText, slotName)
+	local item = parseItem(itemText)
+	if not item then return json({ ok = false, error = NOT_READABLE }) end
+	local r = compareItem(item, true)
+	if not r.ok then return json(r) end
+	return json({ ok = true, item = r.item, best = homeResult(r, slotName) })
 end
 
 GC.lib.compare = {

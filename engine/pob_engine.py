@@ -113,6 +113,11 @@ class PobEngine:
         """Compare a copied item with your gear in every slot it fits. GC.compare in lua/compare.lua."""
         return json.loads(self.call("return GC.compare(...)", item_text))
 
+    def score(self, item_text, slot_name=""):
+        """Quick compare for the Market list: one slot (`slot_name` if it fits, else the best), no stat lines
+        (see GC.score)."""
+        return json.loads(self.call("return GC.score(...)", item_text, slot_name))
+
     def finish(self, item_text, rune_tier="best"):
         """Compare the item as it would be with 20% quality, full sockets and the best rune
         (of `rune_tier`: lesser, normal, greater, perfect, other, or best = any). GC.finish in lua/finished.lua."""
@@ -138,6 +143,10 @@ class PobEngine:
     def set_main_skill(self, index):
         """Make socket group `index` PoB2's main skill. GC.setMainSkill in lua/skills.lua."""
         return json.loads(self.call("return GC.setMainSkill(...)", str(index)))
+
+    def unique_ranges(self, name):
+        """A unique's mod lines with roll ranges from PoB2's unique list (see GC.uniqueRanges)."""
+        return json.loads(self.call("return GC.uniqueRanges(...)", name))
 
     def summary(self):
         """DPS, life, ES and EHP for the control panel. GC.summary in lua/gear.lua."""

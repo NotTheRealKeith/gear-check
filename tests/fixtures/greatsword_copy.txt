@@ -1,0 +1,26 @@
+Item Class: Two Hand Swords
+Rarity: Rare
+Viper Gutter
+Greatsword
+--------
+Quality: +20% (augmented)
+Physical Damage: 425-949 (augmented)
+Critical Hit Chance: 9.75% (augmented)
+Attacks per Second: 1.00
+--------
+Requires: Level 73, 114 Str, 41 Dex
+--------
+Sockets: S S
+--------
+Item Level: 80
+--------
+40% increased Physical Damage (rune)
+--------
+25% increased Melee Strike Range with this weapon (implicit)
+--------
+207% increased Physical Damage
++77 to Accuracy Rating
++4 to Level of all Melee Skills
++33 to Dexterity
+30% increased Critical Hit Chance
+Adds 21 to 38 Physical Damage (crafted)

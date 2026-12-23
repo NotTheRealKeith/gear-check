@@ -1,0 +1,24 @@
+Item Class: Amulets
+Rarity: Rare
+Doom Collar
+Lapis Amulet
+--------
+Requires: Level 64
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Attribute }
++18(15-20) to Intelligence (implicit)
+--------
+{ Prefix Modifier "Virtuoso's" (Tier: 2) — Attack }
++2 to Level of all Melee Skills
+{ Prefix Modifier "Fecund" (Tier: 3) — Life }
++128(120-139) to maximum Life
+{ Prefix Modifier "Squire's" (Tier: 7) — Attack }
++43(26-60) to Accuracy Rating
+{ Suffix Modifier "of the Ice" (Tier: 2) — Elemental, Cold, Resistance }
++37(36-40)% to Cold Resistance
+{ Suffix Modifier "of the Fox" (Tier: 6) — Attribute }
++15(13-16) to Dexterity
+{ Suffix Modifier "of Plunder" (Tier: 5) }
+12(11-14)% increased Rarity of Items found

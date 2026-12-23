@@ -1,0 +1,34 @@
+Item Class: Two Hand Swords
+Rarity: Rare
+Viper Gutter
+Greatsword
+--------
+Quality: +20% (augmented)
+Physical Damage: 425-949 (augmented)
+Critical Hit Chance: 9.75% (augmented)
+Attacks per Second: 1.00
+--------
+Requires: Level 73, 114 Str, 41 Dex
+--------
+Sockets: S S 
+--------
+Item Level: 80
+--------
+40% increased Physical Damage (rune)
+--------
+{ Implicit Modifier — Attack }
+25% increased Melee Strike Range with this weapon (implicit)
+--------
+{ Prefix Modifier "Merciless" (Tier: 2) — Damage, Physical, Attack }
+165(155-169)% increased Physical Damage
+{ Desecrated Prefix Modifier "Dictator's" (Tier: 2) — Damage, Physical, Attack }
+42(35-44)% increased Physical Damage
++77(73-97) to Accuracy Rating
+{ Suffix Modifier "of the Virtuoso" (Tier: 1) — Attack }
++4 to Level of all Melee Skills
+{ Suffix Modifier "of the Phantom" (Tier: 1) — Attribute }
++33(31-33) to Dexterity
+{ Suffix Modifier "of Incision" (Tier: 3) — Attack, Critical }
+30(27-36)% increased Critical Hit Chance
+{ Crafted Prefix Modifier — Damage, Physical, Attack }
+Adds 21 to 38 Physical Damage (crafted)

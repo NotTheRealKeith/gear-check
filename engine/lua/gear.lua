@@ -6,6 +6,8 @@
 --   GC.equipText(slot, itemText)    the same for a saved "I equipped it" mark, at start-up
 --   GC.summary()                    your character sheet: attributes, life/ES/mana/spirit, defences,
 --                                   resistances, recovery, damage (DPS, life, ES and EHP as before)
+--   GC.uniqueRanges(name)           a unique's mod lines with their roll ranges, e.g. "+(60-100) to maximum
+--                                   Life", from PoB2's unique list (for Price It; data only, no maths)
 --
 -- Uses: helpers.lua, skills.lua, compare.lua.
 
@@ -114,4 +116,18 @@ function GC.gear()
 	end
 	return json({ ok = true, slots = slots, weaponSets = sets, activeSet = build.calcsTab.mainEnv.weaponSet,
 		charmLimit = charmLimit(), level = build.characterLevel })
+end
+
+-- Price It (app/pricing.py) wants to know which rolls of a unique vary most, and a plain Ctrl+C copy
+-- doesn't show the ranges. PoB2's unique list does. Every version of the unique is included.
+function GC.uniqueRanges(name)
+	local lines = {}
+	for key, it in pairs(main.uniqueDB.list) do
+		if key == name or key:sub(1, #name + 2) == name .. ", " then
+			for _, m in ipairs(it.explicitModLines or {}) do
+				if m.line:find("%(%-?[%d%.]+%-%-?[%d%.]+%)") then table.insert(lines, m.line) end
+			end
+		end
+	end
+	return json({ ok = #lines > 0, lines = lines })
 end

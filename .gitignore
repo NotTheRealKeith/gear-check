@@ -2,6 +2,7 @@
 config.ini
 equipped.json
 gearcheck.log
+cache/
 CLAUDE.md
 
 # Python

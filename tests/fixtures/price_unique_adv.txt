@@ -1,0 +1,26 @@
+Item Class: Amulets
+Rarity: Unique
+Carnage Heart
+Amber Amulet
+--------
+Requires: Level 30
+--------
+Item Level: 79
+--------
+{ Implicit Modifier — Attribute }
++12(10-15) to Strength (implicit)
+--------
+{ Unique Modifier — Life }
+20% reduced maximum Life
+{ Unique Modifier — Attribute }
++17(10-20) to all Attributes
+{ Unique Modifier — Elemental, Resistance }
++14(10-20)% to all Elemental Resistances
+{ Unique Modifier — Life }
+Leech 25% of Physical Attack Damage as Life
+{ Unique Modifier — Life }
+164(100-200)% increased amount of Life Leeched
+{ Unique Modifier — Damage }
+42(25-50)% increased Damage while Leeching
+--------
+Its hunger is never sated.

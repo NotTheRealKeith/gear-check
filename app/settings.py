@@ -4,6 +4,7 @@ Your files sit next to gearcheck.py, or next to GearCheck.exe in the shared exe 
     config.ini      your settings (see Settings below)
     equipped.json   items you marked "I equipped it" (see saved_equips.py)
     gearcheck.log   errors, for fixing problems. The window never shows stack traces.
+    cache/          the trade site's mod and currency lists, for the Market list (safe to delete)
 Gear Check writes nowhere else, so deleting its folder removes it completely.
 
 Files that ship with Gear Check (the logo; the engine finds its own Lua files) come from BUNDLE: the gear-check
@@ -27,6 +28,9 @@ CONFIG_PATH = os.path.join(ROOT, "config.ini")
 ICON_PATH = os.path.join(BUNDLE, "assets", "gearcheck.ico")  # the logo (tools/make_icon.py draws it)
 LOG_PATH = os.path.join(ROOT, "gearcheck.log")
 EQUIPS_PATH = os.path.join(ROOT, "equipped.json")
+CACHE_DIR = os.path.join(ROOT, "cache")
+
+VERSION = "1.1"   # shown to the trade site (app/trade_api.py); bump with each Release tag
 
 DEFAULT_HOTKEY = "f7"
 
@@ -45,6 +49,9 @@ class Settings:
         build_file          the build you last loaded
         rune_tier           the rune tier you said you have (lesser / normal / greater / perfect / other)
         auto_check          "off" stops checking items as soon as you copy them (on by default)
+        league              trade league for "Find on trade" (empty: the current softcore league)
+        market_min_pct      search for mods at least this % of the item's rolls (default 80)
+        market_mods         at most this many mods in a search (default 4)
         skill_<build>       the skill picked for the main weapon set of that build
         skill<N>_<build>    the skill picked for weapon set N of that build
 
