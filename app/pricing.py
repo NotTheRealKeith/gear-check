@@ -1,7 +1,7 @@
 """Price It, part 2: searching, and turning comparable listings into a price you can list at.
 
 price_item(client, item, unique_ranges)   worker thread (network). Stackables: the bulk exchange. Everything
-                                         else: price_query's search, relaxed step by step (RELAX_STEPS) while
+                                         else: trade_search's SELL search, relaxed step by step (RELAX_STEPS) while
                                          fewer than ENOUGH are found, then the cheapest FETCH listings.
 suggest(points, found, relaxed)          the price maths (no network, tested on its own):
     - the single cheapest can be a typo or bait: dropped if it's under BAIT_RATIO of the next one
@@ -13,12 +13,12 @@ fmt_price(divines, rates)                rounded to trade numbers: 1.5 div, 12 d
 
 Nothing here uses Path of Building: this is what the market pays, not what the item does for your build.
 
-Used by: main_window.py, price_view.py. Uses: trade_api.py, trade_query.py, price_query.py, trade_listing.py.
+Used by: market_flow.py, price_view.py. Uses: trade_api.py, trade_query.py, trade_search.py, trade_listing.py.
 """
 import time
 from datetime import datetime
 
-from app.price_query import kind_of, price_query, static_id
+from app.trade_search import build_search, kind_of, static_id
 from app.trade_listing import listing_name, listing_price, mod_lines
 from app.trade_query import StatIndex, stat_text
 
@@ -152,7 +152,7 @@ def price_item(client, item, unique_ranges=None):
     base_pct = 90 if kind == "unique" else 85
     tried, query, notes, search_id, ids, total, relaxed = [], None, None, "", [], 0, 0
     for step, (drop, pct) in enumerate(RELAX_STEPS):
-        q, n = price_query(item, index, pct or base_pct, drop, unique_ranges)
+        q, n = build_search(item, index, "sell", pct or base_pct, drop, unique_ranges=unique_ranges)
         if tried and q == tried[-1]:
             continue   # nothing left to drop
         tried.append(q)

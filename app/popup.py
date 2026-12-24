@@ -1,6 +1,10 @@
 """The result popup that appears next to the mouse after a check.
 
-What it shows, top to bottom:
+Two blocks, each with its own header bar, so it's always clear where a number comes from:
+    GEAR CHECK · your build   (PoB · <main skill>): everything below down to the buttons
+    MARKET · trade site       (market_panel.py, teal, below a gap): BUY or SELL, filled by main_window
+
+What the GEAR CHECK block shows, top to bottom:
     item name, then tabs (gear only; flasks and charms get no tabs):
         As listed   the item exactly as copied                      (engine compare)
         Finished    with 20% quality, rune sockets and a rune        (engine finish)
@@ -17,6 +21,7 @@ What it shows, top to bottom:
     the stat changes split into BETTER and WORSE columns (repeats left out; "+ N more" opens the rest),
     other slots it could go in,
     and the "I equipped it" / "Close" buttons
+The popup stays open while the Market block is still waiting for the trade site.
 
 Finished and Best case take about a second, so they're only worked out when you click their tab,
 then kept for that check (tab_results).
@@ -25,15 +30,18 @@ The popup never takes keyboard focus from the game (game_copy.make_no_activate),
 mouse moves about 260 px away or after 20 s without a click, and its buttons are labels (see
 popup_button for why).
 
-Talks to: main_window.py (GearCheckApp: engine, settings, equipped_it, mark_inventory, find_on_trade, price_it).
+Talks to: main_window.py (GearCheckApp: engine, settings, equipped_it, mark_inventory; market_toggle,
+market_show_all, market_open_site, market_retry for the MARKET block).
 """
+import ctypes
 import time
 import tkinter as tk
 import traceback
 
-from app.colours import (BG, BG2, FG, GREEN, RED, YELLOW, GREY, DIVIDER, FAINT, GOOD_BG, BAD_BG, TAB_LOOK,
+from app.colours import (GEAR_HEAD, BG, BG2, FG, GREEN, RED, YELLOW, GREY, DIVIDER, FAINT, GOOD_BG, BAD_BG, TAB_LOOK,
                          RES_COLOURS, BAR_TRACK, BAR_KEPT, verdict_colour)
 from app.clipboard_watch import looks_like_item
+from app.market_panel import render as render_market_block
 from app.game_copy import foreground_window, restore_foreground, make_no_activate
 from app.settings import log
 from app.wording import (TAB_NAMES, RUNE_TIER_NAMES, slot_name, skill_label, damage_amount, tough_text,
@@ -80,6 +88,18 @@ def same_slot(result, slot):
     if not result or not result.get("ok"):
         return None
     return next((o for o in result["results"] if o["slotName"] == slot), None)
+
+
+def work_area(window):
+    """The screen minus the taskbar (left, top, right, bottom), so the popup's bottom isn't hidden under it.
+    Main monitor only; falls back to the whole screen."""
+    try:
+        r = (ctypes.c_long * 4)()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, r, 0):   # SPI_GETWORKAREA
+            return tuple(r)
+    except (AttributeError, OSError):
+        pass
+    return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
 
 
 class ResultPopup:
@@ -131,6 +151,16 @@ class ResultPopup:
         f = tk.Frame(p, bg=BG, padx=14, pady=10)
         f.pack()
 
+        # GEAR CHECK block: what the item does for your build (PoB2). Its own header bar, so it can't be
+        # confused with the MARKET block (trade site) further down.
+        head = tk.Frame(f, bg=GEAR_HEAD, padx=8, pady=3)
+        head.pack(fill="x", pady=(0, 6))
+        tk.Label(head, text="GEAR CHECK · your build", font=("Segoe UI", 9, "bold"), bg=GEAR_HEAD,
+                 fg=FG).pack(side="left")
+        skill = r["results"][0].get("skill") if r.get("ok") else None
+        tk.Label(head, text=f"PoB · {skill}" if skill else "PoB", font=("Segoe UI", 8), bg=GEAR_HEAD,
+                 fg=GREY).pack(side="right")
+
         # Item name and tabs.
         self.tab_buttons = {}
         if r.get("ok"):
@@ -154,16 +184,15 @@ class ResultPopup:
             # Always the item as listed: that's the one you actually picked up.
             popup_button(row, f"I equipped it ({slot_name(best)})", self.app.equipped_it).pack(side="left",
                                                                                                padx=(0, 6))
-            if best.get("kind") in ("gear", "weapon"):
-                popup_button(row, "Find on trade", self.find_on_trade).pack(side="left", padx=(0, 6))
-            popup_button(row, "Price it", self.price_it).pack(side="left", padx=(0, 6))
             popup_button(row, "Close", self.close).pack(side="left")
-        elif looks_like_item(item_text):
-            # Currency, runes, jewels … can't be compared with your gear, but they can be priced.
-            row = tk.Frame(f, bg=BG)
-            row.pack(anchor="w", pady=(8, 0))
-            popup_button(row, "Price it", self.price_it).pack(side="left", padx=(0, 6))
-            popup_button(row, "Close", self.close).pack(side="left")
+
+        # MARKET block (trade site), below a gap. main_window.show_market fills it right after this, from a
+        # cached answer or with "searching…" while the trade site answers; the verdict above stays as it is.
+        self.market_frame = None
+        self.market_loading = False
+        if looks_like_item(item_text):
+            self.market_frame = tk.Frame(f, bg=BG)
+            self.market_frame.pack(anchor="w", fill="x", pady=(14, 0))
         tk.Label(f, text="Closes when you move the mouse away", font=("Segoe UI", 8), bg=BG,
                  fg=FAINT).pack(anchor="w", pady=(6, 0))
 
@@ -179,32 +208,42 @@ class ResultPopup:
         p.after(1000, lambda: self._auto_close(p))
         p.after(300, lambda: self._watch_mouse(p))
 
-    def price_it(self):
-        """What you could sell it for, in the Price window."""
-        text = self.checked_text
-        self.close()
-        self.app.price_it(text)
+    # --- the MARKET block ---
 
-    def find_on_trade(self):
-        """Similar instant-buyout listings, scored on your build, in the Market window."""
-        text = self.checked_text
-        self.close()
-        self.app.find_on_trade(text)
+    def render_market(self, mode, state, manual):
+        """Show the Market block's mode and state (market_panel.py draws it). The popup stays open while the
+        trade site is still answering."""
+        if self.window is None or self.market_frame is None:
+            return
+
+        def clicked(fn):
+            def run(*args):
+                self.opened = time.time()   # a click in the Market block counts like a tab click
+                fn(*args)
+            return run
+
+        actions = {"toggle": clicked(self.app.market_toggle), "show_all": clicked(self.app.market_show_all),
+                   "open_site": clicked(self.app.market_open_site), "retry": clicked(self.app.market_retry)}
+        self.market_loading = state.get("state") == "loading"
+        render_market_block(self.market_frame, mode, state, manual, actions)
+        self.place()
 
     def place(self):
         """Keep the popup's top-left where it first opened, but on screen whatever its new size."""
         p = self.window
         p.update_idletasks()
         x, y = self.pos
-        sw, sh = p.winfo_screenwidth(), p.winfo_screenheight()
-        x = min(max(0, x), sw - p.winfo_reqwidth() - 8)
-        y = min(max(0, y), sh - p.winfo_reqheight() - 8)
-        p.geometry(f"+{x}+{y}")
+        left, top, right, bottom = work_area(p)
+        x = min(max(left, x), right - p.winfo_reqwidth() - 8)
+        y = min(max(top, y), bottom - p.winfo_reqheight() - 8)
+        p.geometry(f"+{max(left, x)}+{max(top, y)}")
 
     def _auto_close(self, p):
         """Close CLOSE_AFTER seconds after the popup opened or a tab was last clicked."""
         if self.window is not p:
             return
+        if self.market_loading:
+            self.opened = time.time()   # still waiting for the trade site: don't close under the user
         if time.time() - self.opened >= CLOSE_AFTER:
             self.close()
         else:

@@ -1,4 +1,4 @@
-"""The Market window: similar instant-buyout listings for the item you checked, scored on your build.
+"""The full BUY list: similar instant-buyout listings for the item you checked, scored on your build.
 
 One row per listing, cheapest first (the trade site's order): price (and in divines), damage %,
 toughness %, life, damage % per divine, and warnings (attributes you'd be short of, level, a resistance
@@ -6,7 +6,8 @@ falling under the cap). The best value row is highlighted (market.pick_best). Cl
 and your resistances with it. "Open on trade site" opens the same search in your browser, in the same
 order, so you can buy it yourself in game. Gear Check never buys or whispers anything.
 
-Opened by main_window.find_on_trade (the popup's "Find on trade" button). Talks to: main_window.py.
+Opened by "Show all" in the popup's MARKET block, BUY mode (main_window.market_show_all), with the answer
+the block already has. Talks to: main_window.py.
 """
 import tkinter as tk
 import webbrowser
@@ -39,6 +40,14 @@ def fmt_divines(d):
     return f"{d:.2f} div" if d >= 0.01 else "<0.01 div"
 
 
+def fmt_per_div(row):
+    """Damage % per divine, blank when it doesn't apply. Big numbers (cheap items) lose the decimals."""
+    v = row.get("dpsPerDiv")
+    if v is None or (row.get("dpsPct") or 0) <= 0:
+        return ""
+    return f"{v:,.0f}" if v >= 100 else f"{v:.1f}"
+
+
 def fmt_price(row):
     if row["amount"] is None:
         return "no price"
@@ -62,7 +71,7 @@ def warnings(row):
 
 class MarketWindow:
     def __init__(self, app):
-        self.app = app            # GearCheckApp: find_on_trade (Search again), root
+        self.app = app            # GearCheckApp (its Tk root)
         self.win = None
         self.url = ""
         self.rows = []
@@ -94,7 +103,6 @@ class MarketWindow:
         buttons = tk.Frame(f, bg=BG)
         buttons.pack(side="bottom", anchor="w", pady=(10, 0))
         self.open_btn = self._button(buttons, "Open on trade site", self.open_site)
-        self.again_btn = self._button(buttons, "Search again", self.search_again)
         self._button(buttons, "Close", self.close)
         self.footer = tk.Label(f, text="", font=("Segoe UI", 8), bg=BG, fg=FAINT, justify="left",
                                wraplength=760, anchor="w")
@@ -142,11 +150,16 @@ class MarketWindow:
             self.title.config(text=f"Market: {item_name}")
         self.set_status(text, RED)
 
+    def show_cached(self, item_name, found, rows, best, why):
+        """"Show all" in the popup's Market block (BUY): every listing of that search, no new search."""
+        self.start(item_name, "")
+        self.show_results(found, rows, best, why)
+
     def show_results(self, found, rows, best, why):
         self._ensure()
         self.url, self.rows = found.get("url", ""), rows
         notes = found["notes"]
-        parts = [f"{line}" for line in notes["mods"]] + notes["other"]
+        parts = [k["desc"] for k in notes["keys"]] + notes["other"]
         what = ", ".join(parts) if parts else "the same kind of item"
         text = (f"Instant buyout only, cheapest first. Searched for {what} "
                 f"(at least {found['min_pct']}% of your item's rolls).")
@@ -185,7 +198,7 @@ class MarketWindow:
                 (fmt_pct(row.get("dpsPct")), pct_colour(row.get("dpsPct"), 1)),
                 (fmt_pct(row.get("ehpPct")), pct_colour(row.get("ehpPct"), 3)),
                 (f"{row['lifeDiff']:+.0f}" if row["ok"] else "", pct_colour(row.get("lifeDiff"), 1)),
-                ("" if row.get("dpsPerDiv") is None or row["dpsPct"] <= 0 else f"{row['dpsPerDiv']:.1f}", FG),
+                (fmt_per_div(row), FG),
                 (warnings(row), YELLOW),
             ]
             for col, (text, colour) in enumerate(cells):
@@ -215,6 +228,3 @@ class MarketWindow:
         if self.url:
             webbrowser.open(self.url)
 
-    def search_again(self):
-        if self.item_text:
-            self.app.find_on_trade(self.item_text)

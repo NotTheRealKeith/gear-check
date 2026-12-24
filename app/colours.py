@@ -39,6 +39,15 @@ TAB_LOOK = {
 }
 
 
+# The two halves of the popup: GEAR CHECK (your build, PoB2) keeps the grey look; MARKET (the trade site) has
+# its own teal accent, header bar and border, so numbers from the two never look alike.
+GEAR_HEAD = "#262b34"      # GEAR CHECK header bar
+MARKET_ACCENT = "#2bb3a6"  # MARKET border, header text and selected mode
+MARKET_HEAD = "#10302f"    # MARKET header bar
+BUY_BADGE = "#2f80ed"      # the BUY badge (blue)
+SELL_BADGE = "#c9a227"     # the SELL badge (gold)
+
+
 def verdict_colour(verdict):
     """Colour for a verdict such as "WEAKER" or "STRONGER (but check warnings)"."""
     return VERDICT_COLOURS.get(verdict.split(" (")[0], FG)

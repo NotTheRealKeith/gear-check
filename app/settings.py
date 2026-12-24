@@ -49,7 +49,7 @@ class Settings:
         build_file          the build you last loaded
         rune_tier           the rune tier you said you have (lesser / normal / greater / perfect / other)
         auto_check          "off" stops checking items as soon as you copy them (on by default)
-        league              trade league for "Find on trade" (empty: the current softcore league)
+        league              trade league for the MARKET box (empty: the current softcore league)
         market_min_pct      search for mods at least this % of the item's rolls (default 80)
         market_mods         at most this many mods in a search (default 4)
         skill_<build>       the skill picked for the main weapon set of that build

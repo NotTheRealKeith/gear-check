@@ -1,4 +1,4 @@
-"""Tests for "Price it" (pricing.py, price_query.py). Nothing here talks to the internet or uses PoB2.
+"""Tests for the MARKET box in SELL mode (pricing.py, trade_search.py in SELL mode). Nothing here talks to the internet or uses PoB2.
 
 Run from the gear-check folder:   python -m unittest discover tests
 
@@ -18,12 +18,17 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from app import pricing                                                            # noqa: E402
-from app.price_query import kind_of, price_query, static_id, ranges_from_templates  # noqa: E402
+from app.trade_search import build_search, kind_of, static_id, ranges_from_templates  # noqa: E402
 from app.trade_api import TradeError, RateLimited                                   # noqa: E402
 from app.trade_query import read_item, StatIndex                                    # noqa: E402
 from test_market import fixture, RATES                                              # noqa: E402
 
 INDEX = StatIndex(fixture("trade_stats_small.json"))
+
+
+def price_query(item, index, pct=85, drop=0, unique_ranges=None):
+    """The SELL search."""
+    return build_search(item, index, "sell", pct, drop, unique_ranges=unique_ranges)
 
 
 def item(name):

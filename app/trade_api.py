@@ -1,7 +1,9 @@
-"""Talking to the PoE2 trade site (pathofexile.com/trade2) and poe.ninja. Only for "Find on trade" and "Price it".
+"""Talking to the PoE2 trade site (pathofexile.com/trade2) and poe.ninja. Only for the popup's MARKET box.
 
 Rules (the user's, so Gear Check never gets anyone in trouble with GGG):
-  - Only runs when you click "Find on trade" or "Price it". Nothing in the background, no polling, no sweeping.
+  - Only runs when you check an item (hotkey or Market "Copy item"), at most once per item (answers are
+    cached for a few minutes), or when you click Try again / switch BUY-SELL. Nothing in the background,
+    no polling, no sweeping.
   - No login, no POESESSID. If a call ever needs one, it fails with a message instead.
   - Says who it is (USER_AGENT), and obeys the trade site's rate limits: it reads the X-Rate-Limit-*
     headers on every answer, keeps under each limit, keeps MIN_SEARCH_GAP seconds between searches,
@@ -112,7 +114,17 @@ class TradeClient:
         self.lock = threading.Lock()
         self.rates = None
         self.rates_time = 0.0
-        self.status = lambda text: None   # market.py sets this to show "Waiting 4 s…" in the window
+        self._local = threading.local()   # status callback per worker thread (see the status property)
+
+    @property
+    def status(self):
+        """Called with "Waiting 4 s…" etc. Each worker thread sets its own (market_flow.py), so two searches
+        running one after the other never show each other's messages."""
+        return getattr(self._local, "status", None) or (lambda text: None)
+
+    @status.setter
+    def status(self, fn):
+        self._local.status = fn
 
     # ---------- the one place that sends requests ----------
 

@@ -13,14 +13,11 @@ and when you copy an item yourself (the Market's "Copy item" button, Ctrl+C, the
 
     pump() -> clipboard_watch notices the new clipboard text -> check_text() -> popup.show()
 
-and when you click "Find on trade" in the popup (market.py, market_view.py):
+and, right after every check, the popup's MARKET block (market_flow.py decides, market_panel.py draws):
 
-    find_on_trade() weighs the item's mods (PoB2) -> worker thread searches the trade site (trade_api.py)
-      -> pump() -> market_answer() scores each listing (PoB2) -> the Market window
-
-and "Price it" (pricing.py, price_view.py): a worker thread searches the trade site or the currency exchange
-    -> pump() -> price_answer() -> the Price window (market value only: PoB2 isn't used, except for a
-    unique's roll ranges when the copy doesn't show them)
+    show_market() -> BUY if the verdict is STRONGER, else SELL (or your toggle choice for that item)
+      -> cached answer, or a worker thread searches the trade site (trade_api.py) -> pump()
+      -> market_answer() (BUY listings scored by PoB2 on this thread) -> popup.render_market()
 
 Start-up: startup() finds PoB2 and your build (find_pob.py), starts the engine (engine/pob_engine.py),
 loads the build, puts back the gear you marked as equipped (saved_equips.py) and turns on the hotkey.
@@ -29,10 +26,10 @@ Everything here runs on Tk's main thread; PoB2 must only be called from that thr
 """
 import os
 import queue
-import threading
 import time
 import tkinter as tk
 import traceback
+import webbrowser
 from tkinter import filedialog, messagebox
 
 from engine.pob_engine import PobEngine
@@ -43,25 +40,16 @@ from app.hotkey import Hotkey, hotkey_problem, MISSING as KEYBOARD_MISSING
 from app.character_sheet import CharacterSheet
 from app.clipboard_watch import ClipboardWatcher, looks_like_item
 from app.inventory_view import InventoryView
-from app.market import prepare, run_search, score_listings, pick_best
+from app.market_flow import MarketFlow, item_key
 from app.market_view import MarketWindow
 from app.price_view import PriceWindow
-from app.pricing import price_item
 from app.trade_query import read_item
 from app.popup import ResultPopup
 from app.saved_equips import SavedEquips, marked_text
 from app.settings import Settings, log, ICON_PATH
-from app.trade_api import TradeClient, TradeError
-from app.price_query import kind_of, ranges_from_templates
+from app.trade_api import TradeClient
+from app.trade_search import kind_of
 from app.wording import SET_NUMERALS, TAB_NAMES, slot_name
-
-
-def setting_number(text, default, low, high):
-    """A whole number from config.ini, kept between low and high; `default` if it isn't a number."""
-    try:
-        return min(max(int(float(text)), low), high)
-    except (TypeError, ValueError):
-        return default
 
 
 def panel_button(parent, text, command, pady=3):
@@ -83,11 +71,11 @@ class GearCheckApp:
         self.equipped_note = None         # "Also wearing (marked in Gear Check): ..."
         self.clip = ClipboardWatcher()    # notices items you copy (Market "Copy item" button)
         self.next_clip_look = 0           # pump() counts down to the next clipboard look
-        self.trade = TradeClient(self.settings.get("league"))   # the trade site, only for "Find on trade"
-        self.market_job = 0               # number of the latest "Find on trade" (older answers are ignored)
-        self.market_busy = False          # a search is running on the worker thread
-        self.price_job = 0                # the same for "Price it"
-        self.price_busy = False
+        self.trade = TradeClient(self.settings.get("league"))   # the trade site, only for the MARKET box
+        self.market_flow = MarketFlow(self.trade, self.events, lambda: self.engine, self.settings.get)
+        self.market_text = ""             # the item the popup's Market block is about
+        self.market_result = None         # its Gear Check result (decides BUY or SELL)
+        self.market_mode = None
 
         self.root = tk.Tk()
         self.root.title("Gear Check")
@@ -309,10 +297,8 @@ class GearCheckApp:
                 ev = self.events.get_nowait()
                 if isinstance(ev, tuple) and ev[0] == "hotkey":
                     self.finish_hotkey_change(ev[1])
-                elif isinstance(ev, tuple) and ev[0].startswith("market_"):
-                    self.market_answer(*ev)
-                elif isinstance(ev, tuple) and ev[0].startswith("price_"):
-                    self.price_answer(*ev)
+                elif isinstance(ev, tuple) and ev[0] == "mkt":
+                    self.market_answer(*ev[1:])
                 elif ev == "check":
                     self.popup.close()
                     self.check_from_game()
@@ -555,125 +541,60 @@ class GearCheckApp:
             item = read_item(text)
             if item and kind_of(item) in ("stackable", "gem"):
                 result = {"ok": False, "error": "This isn't gear, so there's nothing to compare with your build. "
-                                                "Click Price it to see what it sells for."}
+                                                "Its trade site price is in the MARKET box below."}
         self.popup.show(result, text)
+        self.show_market(text, result)
         self.mark_inventory(result)
 
-    # ---------- "Find on trade" (the Market window) ----------
+    # ---------- the MARKET block (trade site) ----------
 
-    def find_on_trade(self, text):
-        """Search the trade site for instant-buyout items like this one and score them (see market.py).
-        Only ever runs from a click; one search at a time."""
-        if not self.engine or not self.build_path or not text.strip():
+    def show_market(self, text, result):
+        """Right after a check: open the popup's Market block in BUY (upgrade) or SELL mode (market_flow.py).
+        Cached answers show at once; otherwise it says "searching…" and fills in when the trade site answers."""
+        if self.popup.market_frame is None:
             return
-        if self.market_busy or self.price_busy:
-            self.market.show_error("Gear Check is still busy with the trade site (one search at a time). "
-                                   "Try again in a moment.")
-            return
-        try:
-            item, weights = prepare(self.engine, text)
-        except TradeError as e:
-            self.market.show_error(str(e))
-            return
-        except Exception:
-            log(traceback.format_exc())
-            self.market.show_error("Something went wrong reading that item.")
-            return
-        name = ", ".join(x for x in (item["name"], item["base"]) if x)
-        self.market.start(name, text)
-        min_pct = setting_number(self.settings.get("market_min_pct"), 80, 10, 100)
-        max_mods = setting_number(self.settings.get("market_mods"), 4, 1, 8)
-        self.market_job += 1
-        job = self.market_job
-        self.market_busy = True
-        self.trade.status = lambda msg: self.events.put(("market_status", job, msg))
+        self.market_text, self.market_result = text, result
+        mode = self.market_flow.mode_for(text, result)
+        self.market_mode = mode
+        self.popup.render_market(mode, self.market_flow.start(text, mode, result), self.market_flow.is_manual(text))
 
-        def work():
-            try:
-                self.events.put(("market_found", job, run_search(self.trade, item, weights, min_pct, max_mods)))
-            except TradeError as e:
-                self.events.put(("market_error", job, str(e)))
-            except Exception:
-                log(traceback.format_exc())
-                self.events.put(("market_error", job, "Something went wrong talking to the trade site "
-                                                      "(details in gearcheck.log)."))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def market_answer(self, kind, job, data):
-        """A message from the search thread (in pump(), so PoB2 runs on this thread)."""
-        if job != self.market_job:
+    def market_toggle(self, mode):
+        """The BUY / SELL toggle: remembered for this item only."""
+        if mode == self.market_mode or not self.market_text:
             return
-        if kind == "market_status":
-            self.market.set_status(data)
-            return
-        self.market_busy = False
-        if kind == "market_error":
-            self.market.show_error(data)
-            return
-        self.market.set_status(f"Scoring {len(data['listings'])} listings on your build…")
-        self.root.update_idletasks()
-        try:
-            rows = score_listings(self.engine, data)
-        except Exception:
-            log(traceback.format_exc())
-            self.market.show_error("Something went wrong scoring the listings (details in gearcheck.log).")
-            return
-        best, why = pick_best(rows)
-        self.market.show_results(data, rows, best, why)
+        self.market_flow.choose(self.market_text, mode)
+        self.show_market(self.market_text, self.market_result)
 
-    # ---------- "Price it" (the Price window) ----------
+    def market_retry(self):
+        if self.market_text:
+            self.show_market(self.market_text, self.market_result)
 
-    def price_it(self, text):
-        """What the copied item would sell for (pricing.py). Market value only, not your build.
-        Only ever runs from a click; one at a time."""
-        item = read_item(text or "")
-        if not item:
+    def market_state(self):
+        return self.market_flow.cache.get((item_key(self.market_text), self.market_mode))
+
+    def market_show_all(self):
+        """"Show all" / "Show details": the bigger window with the same answer (no new search)."""
+        state = self.market_state()
+        if not state:
             return
-        if self.market_busy or self.price_busy:
-            self.prices.show_error("Gear Check is still busy with the trade site (one search at a time). "
-                                   "Try again in a moment.")
-            return
-        unique_ranges = None
-        if item["rarity"] == "Unique" and self.engine and not any(m["ranges"] for m in item["mods"]):
-            unique_ranges = self.unique_ranges(item["name"])   # a plain copy has no roll ranges; PoB2's list does
-        self.prices.start(", ".join(x for x in (item["name"], item["base"]) if x))
-        self.price_job += 1
-        job = self.price_job
-        self.price_busy = True
-        self.trade.status = lambda msg: self.events.put(("price_status", job, msg))
-
-        def work():
-            try:
-                self.events.put(("price_done", job, price_item(self.trade, item, unique_ranges)))
-            except TradeError as e:
-                self.events.put(("price_error", job, str(e)))
-            except Exception:
-                log(traceback.format_exc())
-                self.events.put(("price_error", job, "Something went wrong pricing it (details in gearcheck.log)."))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def unique_ranges(self, name):
-        """{mod wording: [(low, high)]} for a unique, from PoB2's unique list."""
-        try:
-            got = self.engine.unique_ranges(name)
-        except Exception:
-            log(traceback.format_exc())
-            return None
-        return ranges_from_templates(got.get("lines") or [])
-
-    def price_answer(self, kind, job, data):
-        if job != self.price_job:
-            return
-        if kind == "price_status":
-            self.prices.set_status(data)
-            return
-        self.price_busy = False
-        if kind == "price_error":
-            self.prices.show_error(data)
+        item = read_item(self.market_text) or {}
+        name = ", ".join(x for x in (item.get("name"), item.get("base")) if x)
+        if state["state"] == "buy":
+            self.market.show_cached(name, state["found"], state["rows"], state["best"], state["why"])
         else:
-            self.prices.show_result(data)
+            self.prices.show_cached(name, state["result"])
+
+    def market_open_site(self):
+        state = self.market_state()
+        url = state and (state["found"]["url"] if state["state"] == "buy" else state["result"].get("url"))
+        if url:
+            webbrowser.open(url)
+
+    def market_answer(self, job, key, mode, kind, data):
+        """A message from a Market search (in pump(): PoB2 scores BUY listings on this thread)."""
+        key, mode, state = self.market_flow.answer(job, key, mode, kind, data)
+        if self.popup.is_open() and key == item_key(self.market_text) and mode == self.market_mode:
+            self.popup.render_market(mode, state, self.market_flow.is_manual(self.market_text))
 
     def mark_inventory(self, r, tab="listed"):
         """Light up the slots the checked item would go in, coloured by verdict."""

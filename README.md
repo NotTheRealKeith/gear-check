@@ -40,16 +40,17 @@ Gear Check uses your own PoB2 copy, so its maths updates whenever PoB2 does. PoB
 | `gearcheck.spec`, `.github/workflows/release.yml` | How `GearCheck.exe` is built, and GitHub building it for each Release |
 | **`app/`** | **The window and popup (Python)** |
 | `app/main_window.py` | The control panel, and what happens when you press the hotkey |
-| `app/popup.py` | The result popup: verdict, tabs, rune choice |
+| `app/popup.py` | The result popup: verdict, tabs, rune choice, and room for the MARKET box |
 | `app/inventory_view.py` | The inventory screen (plain boxes, no game art) |
 | `app/hotkey.py` | The global hotkey and "Change hotkey..." |
 | `app/game_copy.py` | Copying the hovered item from the game, keeping focus on the game |
 | `app/settings.py` | `config.ini`, `gearcheck.log` |
 | `app/saved_equips.py` | `equipped.json`: items you marked "I equipped it" |
 | `app/find_pob.py` | Finding PoB2 and your newest build |
-| `app/market.py`, `app/market_view.py` | "Find on trade": similar listings scored on your build, and the Market window |
-| `app/pricing.py`, `app/price_query.py`, `app/price_view.py` | "Price it": what an item would sell for, the search for comparable items, and the Price window |
-| `app/trade_api.py`, `app/trade_query.py`, `app/trade_listing.py` | Talking to the trade site (rate limits), turning an item into a search, and a listing back into an item |
+| `app/market_flow.py`, `app/market_panel.py` | The popup's MARKET box: BUY or SELL mode, cached answers, and drawing it |
+| `app/market.py`, `app/market_view.py` | BUY: similar listings scored on your build, and the "Show all" window |
+| `app/pricing.py`, `app/price_view.py` | SELL: what an item would sell for, and the "Show details" window |
+| `app/trade_api.py`, `app/trade_query.py`, `app/trade_search.py`, `app/trade_listing.py` | Talking to the trade site (rate limits), reading an item, the one search builder for both modes, and a listing back into an item |
 | `app/wording.py`, `app/colours.py` | How numbers are written, and the colour scheme |
 | **`engine/`** | **Path of Building 2 running inside Gear Check** |
 | `engine/pob_engine.py` | Loads PoB2's LuaJIT through `ctypes` and calls the Lua below |
@@ -61,7 +62,7 @@ Gear Check uses your own PoB2 copy, so its maths updates whenever PoB2 does. PoB
 | `engine/lua/finished.lua` | The "Finished" tab: quality, sockets, runes |
 | `engine/lua/best_case.lua` | The "Best case" tab: the best mods for the open slots |
 | `engine/lua/gear.lua` | Your gear, "I equipped it", the panel summary |
-| `tests/` | Tests for "Find on trade" and "Price it" (`python -m unittest discover tests`), with saved trade answers |
+| `tests/` | Tests for the MARKET box (BUY, SELL, the mode toggle, errors) (`python -m unittest discover tests`), with saved trade answers |
 | `engine/pob_headless/` | Starts PoB2 without a window (adapted from PoB2's `HeadlessWrapper.lua`), plus experimental trap weapon support |
 
 Every file starts with a short note on what it does and which other files it talks to.
@@ -123,33 +124,44 @@ GitHub builds `GearCheck.exe` for you whenever you publish a Release (`.github/w
 - **Change hotkey...:** pick another key. Keys that can't work (like Ctrl+C or a single letter) are refused.
 - Gear Check reloads your build automatically when you save it in PoB2.
 
-### Find on trade
+### The Market box (trade site prices)
 
-Click **Find on trade** on the popup of any armour, jewellery or weapon. Gear Check looks for *instant buyout* listings like it on the PoE2 trade site and scores each one on your build, the same way as the popup.
+Under the verdict, the popup has a second box with a teal border: **MARKET · trade site**. The top box (**GEAR CHECK · your build**) is what the item does for your build, worked out by Path of Building. The Market box is what the item costs or sells for on the PoE2 trade site. The two never share a row: in the BUY table, the price columns sit apart from the "for your build" columns.
+
+The Market box opens by itself in one of two modes:
+
+- **BUY** when the verdict is **STRONGER**: similar *instant buyout* listings, each scored on your build like the popup, ranked by **damage % per divine**.
+- **SELL** for everything else (weaker, trade-off, flasks, charms, uniques, gems, runes, currency …): what you could sell it for.
+
+Click the other mode to switch. Your choice is remembered for that item only (it says "your pick" instead of "auto"). Gear Check's verdict is always shown straight away; the Market box fills in a few seconds later ("Market: searching…"). If the trade site has a problem, the box says "Market: …" with the reason and a **Try again** button, and the verdict stays as it is.
+
+**When it searches.** Only when you check an item (the hotkey or the Market's "Copy item"), or when you click Try again or switch mode. Each item is searched once; checking it again within 5 minutes shows the saved answer. Nothing runs in the background.
+
+#### BUY: find it cheaper or better
 
 - **What it searches for:** the same kind of item, cheapest first, with the mods that matter for *your* build at 80% or more of your item's rolls. Gear Check asks Path of Building which mods matter, so stun threshold on boots won't narrow the search if your build doesn't care about it. Life, resistances and attributes are searched as totals. Weapons are searched by physical / elemental DPS, armour by its armour / evasion / energy shield.
-- **What you see:** the ten cheapest, with price (converted to divines using poe.ninja's rates), damage and toughness change, life, **damage % per divine**, and warnings ("Dex 123/126" means you'd be short of Dexterity, and a resistance that would fall under the cap). The best value is highlighted. Click a row to see its mods and your resistances with it.
+- **What you see:** the best value (most damage % per divine among items you can wear that don't cost you 3% or more toughness), then the cheapest five with price (converted to divines using poe.ninja's rates), damage and toughness change, damage % per divine, and warnings ("Dex 123/126" means you'd be short of Dexterity, or a resistance that would fall under the cap). Listings are compared in the same slot as the verdict. **Show all** opens a window with every listing; click a row there to see its mods and your resistances with it.
 - **Buying:** click **Open on trade site** and buy it yourself. The trade site has no link to a single listing, so it opens the same search in the same order: look for the same #. Gear Check never buys, whispers or presses anything in the game.
 - **Settings** (in `config.ini`): `market_min_pct` (default 80: how close to your item's rolls), `market_mods` (default 4: most mods in one search), `league` (empty: the current trade league).
 
-**Rate limits.** The trade site only lets each internet connection search a few times a minute, and blocks you for a while if you go over. Gear Check only searches when you click, one search at a time, at least 6 seconds apart, and it follows the limits the trade site sends back. If you're close to a limit it waits a few seconds (the window says so). If the site says "slow down", Gear Check tells you how long to wait and sends nothing until then. It never retries in a loop. Other trade tools on the same connection count towards the same limits. No login is needed or used. Gear Check identifies itself to the trade site as `GearCheck/<version>`.
+#### SELL: what it's worth
 
-Note: the trade site's search isn't an official GGG API. It's what the website itself uses, and many community trade tools use it the same way, but GGG hasn't approved Gear Check.
-
-Gear Check keeps the trade site's mod list and the currency rates in a `cache` folder next to `config.ini` (safe to delete).
-
-### Price it
-
-Click **Price it** on the popup of anything you copy (gear, jewels, flasks, charms, uniques, gems, runes, currency) to see what you could sell it for. This is market value, not how good it is for your build, so Path of Building isn't involved.
+This is market value, not how good the item is for your build.
 
 - **Stackables** (currency, runes, omens, essences, soul cores, uncut gems …): the going rate per item on the currency exchange, plus what your whole stack is worth.
 - **Uniques:** the same unique, with the 1–3 rolls that vary most at 90% or more of yours.
 - **Rares and magic items:** the "key mods" buyers search for: high-tier mods (T1–T3, from the Advanced copy) of valuable kinds (+levels, damage, speed, crit, life, energy shield, resistances, movement speed, rarity, spirit, attributes on jewellery). Life, resistances and attributes are searched as totals. Weapons also use physical / elemental DPS. Rune sockets and corrupted / fractured / sanctified / mirrored must match. Normal and magic crafting bases also match the base, item level and quality.
-- If fewer than 5 are found, the search is loosened step by step (first the weakest key mod goes, then the minimums drop to 75%), and the window says what was loosened. If there's still nothing, it says so instead of guessing.
+- If fewer than 5 are found, the search is loosened step by step (first the weakest key mod goes, then the minimums drop to 75%), and the box says what was loosened. If there's still nothing, it says so instead of guessing.
 
-**What you see:** a **start here** price and a **quick sale** price (in divines, or exalts for cheap items, rounded to normal trade numbers), a **confidence** (High / Medium / Low, from how many were found and how close their prices are), the 5 closest comparable listings with when they were listed and their key mods, and exactly what was searched for. "Start here" is around the 2nd–4th cheapest; "quick sale" is a little under the cheapest believable one. A single listing far below the rest is ignored (usually a typo or bait), and listings that have sat for days count a little lower (they're probably overpriced). These are asking prices, not sold prices.
+**What you see:** a **start here** price and a **quick sale** price (in divines, or exalts for cheap items, rounded to normal trade numbers), a **confidence** (High / Medium / Low, from how many were found and how close their prices are), the 3 closest comparable listings, and exactly what was searched for. **Show details** opens the full breakdown. "Start here" is around the 2nd–4th cheapest; "quick sale" is a little under the cheapest believable one. A single listing far below the rest is ignored (usually a typo or bait), and listings that have sat for days count a little lower (they're probably overpriced). These are asking prices, not sold prices. You list the item yourself: Gear Check never lists, buys or whispers.
 
-You list the item yourself: Gear Check never lists, buys or whispers. Same rate-limit rules as Find on trade (searches and the currency exchange each have their own limits).
+#### Rate limits
+
+The trade site only lets each internet connection search a few times a minute, and blocks you for a while if you go over. Gear Check searches one item at a time, at least 6 seconds apart, and follows the limits the trade site sends back (searches and the currency exchange each have their own). If you're close to a limit it waits a few seconds (the box says so). If the site says "slow down", Gear Check tells you how long to wait and sends nothing until then. It never retries in a loop. Other trade tools on the same connection count towards the same limits. No login is needed or used. Gear Check identifies itself to the trade site as `GearCheck/<version>`.
+
+Note: the trade site's search isn't an official GGG API. It's what the website itself uses, and many community trade tools use it the same way, but GGG hasn't approved Gear Check.
+
+Gear Check keeps the trade site's mod list and the currency rates in a `cache` folder next to `config.ini` (safe to delete).
 
 Settings are saved in `config.ini`, which Gear Check creates the first time it starts: the hotkey, your PoB2 folder and build, your skill picks and your rune tier. Change them from the window.
 

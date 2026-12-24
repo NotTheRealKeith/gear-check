@@ -5,7 +5,8 @@ Shows "start here" and "quick sale" prices (divines, or exalts for cheap items),
 for, including anything that had to be loosened. You price and list the item yourself; Gear Check never lists
 anything.
 
-Opened by main_window.price_it (the popup's "Price it" button). Talks to: main_window.py.
+Opened by "Show details" in the popup's MARKET block, SELL mode (main_window.market_show_all), with the
+answer the block already has. Talks to: main_window.py.
 """
 import tkinter as tk
 import webbrowser
@@ -28,7 +29,7 @@ class PriceWindow:
             return
         w = tk.Toplevel(self.app.root)
         self.win = w
-        w.title("Gear Check: Price it")
+        w.title("Gear Check: Market price")
         w.configure(bg=BG)
         w.attributes("-topmost", True)
         w.protocol("WM_DELETE_WINDOW", self.close)
@@ -59,7 +60,7 @@ class PriceWindow:
     def start(self, item_name):
         self._ensure()
         self.url = ""
-        self.title.config(text=f"Price it: {item_name}")
+        self.title.config(text=f"Market price: {item_name}")
         for c in self.body.winfo_children():
             c.destroy()
         self.set_status("Getting the trade site's lists…")
@@ -73,6 +74,11 @@ class PriceWindow:
     def show_error(self, text):
         self._ensure()
         self.set_status(text, RED)
+
+    def show_cached(self, item_name, r):
+        """"Show details" in the popup's Market block (SELL): the full price breakdown, no new search."""
+        self.start(item_name)
+        self.show_result(r)
 
     def show_result(self, r):
         self._ensure()

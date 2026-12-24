@@ -1,4 +1,4 @@
-"""Tests for "Find on trade" (the Market window's logic). Nothing here talks to the internet.
+"""Tests for the MARKET box in BUY mode (market.py, trade_search.py in BUY mode). Nothing here talks to the internet.
 
 Run from the gear-check folder:   python -m unittest discover tests
 
@@ -23,7 +23,13 @@ sys.path.insert(0, os.path.dirname(HERE))
 from app import market                                        # noqa: E402
 from app.trade_api import TradeClient, TradeError, RateLimited, Limiter, parse_rules   # noqa: E402
 from app.trade_listing import listing_text, listing_price, mod_lines          # noqa: E402
-from app.trade_query import read_item, StatIndex, build_query, roll_min, stat_text     # noqa: E402
+from app.trade_query import read_item, StatIndex, roll_min, stat_text     # noqa: E402
+from app.trade_search import build_search                                 # noqa: E402
+
+
+def build_query(item, index, weights=None, min_pct=80, max_mods=4):
+    """The BUY search."""
+    return build_search(item, index, "buy", min_pct, weights=weights, max_mods=max_mods)
 
 FIX = os.path.join(HERE, "fixtures")
 
@@ -153,7 +159,7 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(filters, {"explicit.stat_9187492": 2, "pseudo.pseudo_total_life": 136})
         self.assertEqual(query["filters"]["equipment_filters"]["filters"], {"ar": {"min": 198}})  # not "35% increased Armour"
         self.assertEqual(notes["unknown"], [])
-        self.assertEqual(notes["mods"], ["2+ to Level of all Melee Skills", "total life 136+"])
+        self.assertEqual([k["desc"] for k in notes["keys"]], ["2+ to Level of all Melee Skills", "total life 136+"])
 
     def test_weapon_query_uses_pdps_not_local_damage_mods(self):
         item = read_item(fixture("greatsword_copy.txt"))

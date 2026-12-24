@@ -1,23 +1,20 @@
-"""Price It, part 1: what kind of item this is, and the trade search for items a buyer would compare it with.
+"""The one trade search builder, for both Market modes (see app/market_flow.py):
 
-This is about MARKET value, not your build: nothing here asks Path of Building how good the item is for you.
+  BUY   (the item is an upgrade for you: find it, or better, cheaper): the mods that matter for YOUR build
+        (`weights` from market.weigh_mods, i.e. PoB2) at `pct`% (default 80) of your rolls, any rarity.
+  SELL  (what would it sell for): the mods BUYERS search for (key_mods: T1-T3 of valuable stat types, from
+        the Advanced copy) at 85% (90% for uniques), the same rarity and flags, relaxed with `drop`.
+
+Shared by both: category, instant buyout only, cheapest first, pseudo totals for life / resistances /
+attributes, weapons by pDPS/eDPS, armour by its defences, uniques by name, gems by name and level.
 
 kind_of(item)            "stackable" (currency, runes, omens, essences, uncut gems … sold on the exchange),
                          "gem", "unique", or "rare" (rares, magic and normal items)
 static_id(item, static)  the exchange id of a stackable ("greater-iron-rune"), or None
-key_mods(item, …)        the mods buyers search for: high tiers (T1-T3 in the Advanced copy) of valuable
-                         stat types. Life, resistances and attributes are combined into pseudo totals.
-price_query(item, …)     the search: instant buyout only, cheapest first, with the key mods at `pct`% of
-                         your rolls, minus the `drop` weakest ones (for relaxing when too few are found)
+build_search(item, index, mode, …)   -> (query, notes); notes = {"keys": [{"id", "desc", "texts"}],
+                         "other": [words], "unknown": [mod lines the trade site doesn't know]}
 
-Rares:   key mods; weapons also pDPS/eDPS; armour defences if they're key; your item's flags (corrupted,
-         fractured, sanctified, mirrored) and rune sockets. Normal/magic crafting bases: same base, item level
-         and quality at least yours.
-Uniques: name and base, plus the 1-3 rolls with the widest range (from the Advanced copy's "(20-24)", or
-         PoB2's unique list via unique_ranges) at `pct`% of yours.
-Gems:    name, gem level and quality.
-
-Used by: app/pricing.py. Uses: app/trade_query.py.
+Used by: market.py (BUY), pricing.py (SELL). Uses: trade_query.py (reading items, stat ids).
 """
 import re
 
@@ -85,8 +82,41 @@ def value_of(text):
     return None
 
 
+def weighted_mods(item, index, pct, weights=None, max_mods=4):
+    """BUY: the mods that matter for your build (weights from PoB2; 0 = left out; no weights = all count the
+    same), strongest first. Returns (filters, notes, unknown lines)."""
+    category = CATEGORIES.get(item["class"], "")
+    is_weapon, is_armour = category.startswith("weapon"), category.startswith("armour")
+    groups, unknown = {}, []
+    for m in item["mods"]:
+        if m["kind"] != "explicit":
+            continue   # implicits come with the base, runes can be swapped
+        line, text = m["line"], stat_text(m["line"])
+        value = line_value(line)
+        weight = (weights or {}).get(line, 1.0)
+        if value is None or weight <= 0:
+            continue
+        if (is_weapon and WEAPON_DAMAGE_LINE.match(text)) or (is_armour and DEFENCE_LINE.match(text)):
+            continue   # in the pDPS / defence filters
+        stat_id = pseudo_key(text) or index.find(line, "explicit", local=is_weapon or is_armour)
+        if not stat_id:
+            unknown.append(line)
+            continue
+        g = groups.setdefault(stat_id, {"value": 0, "weight": 0, "texts": set()})
+        g["value"] += value
+        g["weight"] += weight
+        g["texts"].add(text)
+    picked = sorted(groups.items(), key=lambda kv: -kv[1]["weight"])[:max_mods]
+    filters, notes = [], []
+    for stat_id, g in picked:
+        low = roll_min(g["value"], pct)
+        filters.append({"id": stat_id, "value": {"min": low}})
+        notes.append({"id": stat_id, "texts": sorted(g["texts"]), "desc": describe_key(stat_id, sorted(g["texts"])[0], low)})
+    return filters, notes, unknown
+
+
 def key_mods(item, index, pct, drop=0):
-    """The key mods as filters. Returns (filters, notes) where each note is {"id", "desc", "texts"} (texts: the
+    """SELL: the key mods buyers search for, as filters. Returns (filters, notes) where each note is {"id", "desc", "texts"} (texts: the
     mod wordings it covers, to find them in listings) and filters are ready for the search."""
     category = CATEGORIES.get(item["class"], "")
     is_weapon, is_armour = category.startswith("weapon"), category.startswith("armour")
@@ -171,13 +201,16 @@ def unique_rolls(item, index, pct, drop=0, unique_ranges=None):
     return filters, notes
 
 
-def price_query(item, index, pct=85, drop=0, unique_ranges=None):
-    """The search for comparable items. Returns (query, notes): notes = {"keys": [...], "other": [...]}."""
+def build_search(item, index, mode="sell", pct=None, drop=0, weights=None, max_mods=4, unique_ranges=None):
+    """The search for items like `item` (see the top of this file for BUY vs SELL). Returns (query, notes)."""
+    buy = mode == "buy"
     kind = kind_of(item)
+    if pct is None:
+        pct = 80 if buy else 90 if kind == "unique" else 85
     category = CATEGORIES.get(item["class"])
     query = {"status": {"option": "securable"}, "stats": [{"type": "and", "filters": []}], "filters": {}}
     type_f, equip_f, misc_f = {}, {}, {}
-    notes = {"keys": [], "other": []}
+    notes = {"keys": [], "other": [], "unknown": []}
     if category:
         type_f["category"] = {"option": category}
 
@@ -188,11 +221,16 @@ def price_query(item, index, pct=85, drop=0, unique_ranges=None):
             query["type"] = item["base"] if kind == "unique" else (item["base"] or item["name"])
         notes["other"].append("same unique" if kind == "unique" else "same item")
     if kind == "unique":
-        filters, keys = unique_rolls(item, index, pct, drop, unique_ranges)
+        filters, keys = ([], []) if buy else unique_rolls(item, index, pct, drop, unique_ranges)
     elif kind == "rare":
-        type_f["rarity"] = {"option": {"Rare": "rare", "Magic": "magic", "Normal": "normal"}.get(item["rarity"], "nonunique")}
-        filters, keys = key_mods(item, index, pct, drop)
-        crafting_base = item["rarity"] in ("Normal", "Magic") and len([m for m in item["mods"] if m["kind"] == "explicit"]) <= 2
+        if buy:
+            type_f["rarity"] = {"option": "nonunique"}
+            filters, keys, notes["unknown"] = weighted_mods(item, index, pct, weights, max_mods)
+        else:
+            type_f["rarity"] = {"option": {"Rare": "rare", "Magic": "magic", "Normal": "normal"}.get(item["rarity"], "nonunique")}
+            filters, keys = key_mods(item, index, pct, drop)
+        crafting_base = not buy and item["rarity"] in ("Normal", "Magic") and \
+            len([m for m in item["mods"] if m["kind"] == "explicit"]) <= 2
         if crafting_base:
             query["type"] = item["base"] or item["name"]
             if item["ilvl"]:
@@ -212,7 +250,7 @@ def price_query(item, index, pct=85, drop=0, unique_ranges=None):
         if category and category.startswith("armour"):
             defence_key = any(DEFENCE_LINE.match(stat_text(m["line"])) and (m["tier"] or 99) <= KEY_TIER
                               for m in item["mods"] if m["kind"] == "explicit")
-            if defence_key or not any(m["tier"] for m in item["mods"]):
+            if buy or defence_key or not any(m["tier"] for m in item["mods"]):
                 for name, key in (("Armour", "ar"), ("Evasion Rating", "ev"), ("Energy Shield", "es")):
                     v = item["defences"].get(name)
                     if v:
@@ -228,10 +266,10 @@ def price_query(item, index, pct=85, drop=0, unique_ranges=None):
             type_f["quality"] = {"min": int(item["quality"])}
             notes["other"].append(f"quality {int(item['quality'])}+")
 
-    if item["sockets"] and kind in ("rare", "unique"):
+    if item["sockets"] and kind in ("rare", "unique") and not buy:
         equip_f["rune_sockets"] = {"min": item["sockets"]}
         notes["other"].append(f"{item['sockets']}+ rune socket{'s' if item['sockets'] > 1 else ''}")
-    if kind != "stackable":
+    if kind != "stackable" and not buy:   # flags change what an item sells for; a buyer can live with them
         misc_f["corrupted"] = {"option": "true" if "corrupted" in item["flags"] else "false"}
         notes["other"].append("corrupted" if "corrupted" in item["flags"] else "not corrupted")
         for flag, key in (("fractured", "fractured_item"), ("sanctified", "sanctified"), ("mirrored", "mirrored")):

@@ -1,9 +1,9 @@
-"""The Market list: "Find on trade" for the item you just checked.
+"""BUY mode of the MARKET box: similar listings for the item you just checked, scored on your build.
 
   1. weigh_mods()      (main thread, PoB2) how much each mod of your item matters for your build:
                        PoB2 scores the item with that one mod line taken out. Mods worth nothing for your
                        build (e.g. stun threshold) don't go in the search.
-  2. run_search()      (worker thread, network) the trade search from trade_query.build_query: same
+  2. run_search()      (worker thread, network) the trade search from trade_search.build_search (BUY): same
                        category, instant buyout only, cheapest first; then the first PAGE listings and the
                        currency values.
   3. score_listings()  (main thread, PoB2) each listing as item text (trade_listing.listing_text), scored
@@ -12,13 +12,14 @@
   4. pick_best()       the best value: most damage % per divine among items you can wear that don't cost
                        you 3%+ toughness (or, if none add damage, most toughness % per divine).
 
-Nothing here runs unless you click "Find on trade". See trade_api.py for the rate limit rules.
+Run by market_flow.py when the MARKET box opens in BUY mode. See trade_api.py for the rate limit rules.
 
-Used by: main_window.py, market_view.py. Uses: trade_api.py, trade_query.py, trade_listing.py, the engine.
+Used by: market_flow.py, market_view.py. Uses: trade_api.py, trade_query.py, trade_listing.py, the engine.
 """
 from app.trade_api import TradeError
 from app.trade_listing import listing_name, listing_price, listing_text
-from app.trade_query import StatIndex, build_query, read_item
+from app.trade_query import StatIndex, read_item
+from app.trade_search import build_search
 
 PAGE = 10           # listings to fetch and score (one fetch call)
 TOUGH_LOSS = -3     # % toughness (EHP) loss that rules a listing out of "best value"
@@ -40,11 +41,11 @@ def without_line(text, raw_line):
     return text
 
 
-def weigh_mods(engine, text, item):
+def weigh_mods(engine, text, item, slot=""):
     """{mod line: how much it adds to your build's score}. Lines that add nothing get 0. If PoB2 can't
-    score the item at all, returns None (then every mod counts the same). Sets item["slot"]: the slot
-    your item does best in, where the listings are compared too."""
-    whole = engine.score(text)
+    score the item at all, returns None (then every mod counts the same). Sets item["slot"]: `slot` if given
+    (the slot the popup's verdict is for), else the item's home slot (GC.score); listings are compared there."""
+    whole = engine.score(text, slot)
     if not whole.get("ok"):
         return None
     item["slot"] = whole["best"]["slotName"]
@@ -66,18 +67,18 @@ def weigh_mods(engine, text, item):
     return {k: (v if v > 0.05 else 0) for k, v in weights.items()}
 
 
-def prepare(engine, text):
+def prepare(engine, text, slot=""):
     """Main thread: read the item and weigh its mods. Returns (item, weights) or raises TradeError."""
     item = read_item(text)
     if not item:
         raise TradeError("That doesn't look like an item. Copy one in game (or with the Market's Copy item button).")
-    return item, weigh_mods(engine, text, item)
+    return item, weigh_mods(engine, text, item, slot)
 
 
 def run_search(client, item, weights, min_pct=80, max_mods=4):
     """Worker thread: search and fetch. Returns a dict for score_listings(); raises TradeError."""
     index = StatIndex(client.stats())
-    query, notes = build_query(item, index, weights, min_pct, max_mods)
+    query, notes = build_search(item, index, "buy", min_pct, weights=weights, max_mods=max_mods)
     client.status("Searching the trade site…")
     search_id, ids, total = client.search(query)
     listings = []

@@ -1,21 +1,15 @@
-"""Turning a copied item into a trade site search (the Market list's "similar items").
+"""Reading a copied item, and the trade site's words for its mods. The pieces both Market modes share.
 
 read_item(text)     the copied item (plain Ctrl+C, Advanced Ctrl+Alt+C, or the Market's "Copy item")
-                    -> class, rarity, name, base, defences, weapon damage, and its mod lines
-StatIndex(stats)    the trade site's mod list, to look up the stat id for a mod line
-build_query(...)    the search: same category, instant buyout only, cheapest first, and the mods
-                    that matter for your build (market.py weighs them with PoB2) at ~80% of their roll
+                    -> class, rarity, name, base, defences, weapon damage, item level, sockets, flags, and
+                    its mod lines (with tier and roll ranges from an Advanced copy)
+StatIndex(stats)    the trade site's mod list, to look up the stat id for a mod line ("(Local)" versions for
+                    weapons and armour)
+stat_text, line_value, pseudo_key, roll_min, with_min, weapon_dps: small helpers for the search builder
 
-How mods become filters:
-  - Life, resistances and attributes are combined into the trade site's "pseudo" totals
-    (+73 life on one mod and +16 on another = "total life at least 71").
-  - Weapons: physical/elemental damage and attack speed become pDPS / eDPS filters instead.
-    Armour: armour/evasion/energy shield become defence filters instead. Both on the item's own
-    numbers, so local mods ("(Local)" on the trade site) don't need matching one by one.
-  - Uniques are searched by name only.
-  - Mods the trade site doesn't know are skipped (market.py says how many).
+The search itself is built in trade_search.py.
 
-Used by: app/market.py. Uses nothing else in Gear Check.
+Used by: trade_search.py, market.py, pricing.py, trade_listing.py. Uses nothing else in Gear Check.
 """
 import re
 
@@ -182,56 +176,6 @@ class StatIndex:
         return table.get(text)
 
 
-def mod_filters(item, index, weights=None, min_pct=80, max_mods=4):
-    """The stat filters for the search, and the lines that couldn't be matched.
-
-    weights: {mod line: how much it matters for your build} from market.py (PoB2). Lines worth nothing
-    for your build are left out; without weights every explicit mod counts the same.
-    Returns (filters, the filters in words, unknown lines).
-    """
-    category = CATEGORIES.get(item["class"], "")
-    is_weapon, is_armour = category.startswith("weapon"), category.startswith("armour")
-    pseudo, plain, unknown = {}, {}, []
-    for m in item["mods"]:
-        if m["kind"] != "explicit":
-            continue   # implicits come with the base, runes can be swapped
-        line, text = m["line"], stat_text(m["line"])
-        value = line_value(line)
-        weight = (weights or {}).get(line, 1.0)
-        if value is None or weight <= 0:
-            continue
-        if is_weapon and WEAPON_DAMAGE_LINE.match(text):
-            continue
-        if is_armour and DEFENCE_LINE.match(text):
-            continue
-        key = pseudo_key(text)
-        if key:
-            old = pseudo.get(key, (0, 0, []))
-            pseudo[key] = (old[0] + value, old[1] + weight, old[2] + [line])
-            continue
-        stat_id = index.find(line, "explicit", local=is_weapon or is_armour)
-        if not stat_id:
-            unknown.append(line)
-            continue
-        old = plain.get(stat_id, (0, 0, []))
-        plain[stat_id] = (old[0] + value, old[1] + weight, old[2] + [line])
-    picked = sorted(list(pseudo.items()) + list(plain.items()), key=lambda kv: -kv[1][1])[:max_mods]
-    filters, used = [], []
-    for stat_id, (value, _, lines) in picked:
-        low = roll_min(value, min_pct)
-        filters.append({"id": stat_id, "value": {"min": low}})
-        used.append(describe(stat_id, stat_text(lines[0]), low))
-    return filters, used, unknown
-
-
-def describe(stat_id, text, low):
-    """A filter in words: 'total life 136+', '2+ to Level of all Melee Skills'."""
-    if stat_id.startswith("pseudo."):
-        what = stat_id.split("pseudo_total_", 1)[1].replace("_", " ")
-        return f"total {what} {low}{'%' if 'resistance' in what else ''}+"
-    return with_min(text, low)
-
-
 def with_min(text, low):
     """'#% to Cold Resistance', 31 -> '31%+ to Cold Resistance'."""
     if "#%" in text:
@@ -261,45 +205,3 @@ def roll_min(value, min_pct):
     if value == int(value):
         return int(value) if 0 < value <= 5 else int(v + 0.5)
     return round(v, 2)
-
-
-def build_query(item, index, weights=None, min_pct=80, max_mods=4):
-    """The search for items like `item`: same category, instant buyout ("securable"), cheapest first.
-    Returns (query, notes) where notes says what was searched for, in words, for the window."""
-    category = CATEGORIES.get(item["class"])
-    type_filters = {}
-    if category:
-        type_filters["category"] = {"option": category}
-    query = {"status": {"option": "securable"}, "stats": [{"type": "and", "filters": []}], "filters": {}}
-    notes = {"mods": [], "unknown": [], "other": []}
-    if item["rarity"] == "Unique":
-        if item["name"]:
-            query["name"] = item["name"]
-        if item["base"]:
-            query["type"] = item["base"]
-        notes["other"].append("same unique")
-    else:
-        type_filters["rarity"] = {"option": "nonunique"}
-        filters, used, unknown = mod_filters(item, index, weights, min_pct, max_mods)
-        query["stats"][0]["filters"] = filters
-        notes["mods"], notes["unknown"] = used, unknown
-        equip = {}
-        if category and category.startswith("weapon"):
-            pdps, edps = weapon_dps(item)
-            if pdps >= 1:
-                equip["pdps"] = {"min": int(pdps * min_pct / 100)}
-                notes["other"].append(f"physical DPS {int(pdps * min_pct / 100)}+")
-            if edps >= 1:
-                equip["edps"] = {"min": int(edps * min_pct / 100)}
-                notes["other"].append(f"elemental DPS {int(edps * min_pct / 100)}+")
-        if category and category.startswith("armour"):
-            for name, key in (("Armour", "ar"), ("Evasion Rating", "ev"), ("Energy Shield", "es")):
-                v = item["defences"].get(name)
-                if v:
-                    equip[key] = {"min": int(v * min_pct / 100)}
-                    notes["other"].append(f"{name.lower()} {int(v * min_pct / 100)}+")
-        if equip:
-            query["filters"]["equipment_filters"] = {"filters": equip}
-    if type_filters:
-        query["filters"]["type_filters"] = {"filters": type_filters}
-    return {"query": query, "sort": {"price": "asc"}}, notes
